@@ -36,11 +36,11 @@ Nothing has been measured on more than 2 cores, and fzf scales with cores.
 ### Prebuilt binary (Linux x86-64)
 
 Download the release archive and `SHA256SUMS.txt` from
-[GitHub Releases](https://github.com/<USER>/bzf/releases):
+[GitHub Releases](https://github.com/nasaomar165/bzf/releases):
 
 ```sh
 ver=0.1.0
-base="https://github.com/<USER>/bzf/releases/download/v${ver}"
+base="https://github.com/nasaomar165/bzf/releases/download/v${ver}"
 archive="bzf-${ver}-linux-x86_64.tar.gz"
 
 curl -fsSLO "${base}/${archive}"
