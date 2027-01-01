@@ -1,0 +1,90 @@
+name: Benchmark vs fzf
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Measured runs per tool"
+        required: false
+        default: "5"
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+  FZF_VERSION: "0.77.0"
+  FZF_SHA256: "20d43040c0e5f188a0c7b24590dd77b7a8ad511dadd37407312ecbdeb7a28831"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Clang, LLD, pyte, fzf)
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y clang lld python3-pip
+          python3 -m pip install --break-system-packages pyte
+          curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_amd64.tar.gz" -o /tmp/fzf.tar.gz
+          echo "${FZF_SHA256}  /tmp/fzf.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/fzf.tar.gz -C /usr/local/bin fzf
+          fzf --version
+          nproc
+          lscpu | head -n 20
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} and build bzf
+        run: |
+          set -euo pipefail
+          ver="${BLOOD_VERSION}"
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          echo "${BLOOD_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          mkdir -p "${dir}"
+          tar -xzf "${tmp}/${archive}" -C "${dir}"
+          export PATH="${dir}:$PATH"
+          blood pkg fetch
+          blood build --release --opt 3 -o bzf
+          ls -la bzf $(which fzf)
+
+      - name: Generate corpora and run benchmarks
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          RUNS="${RUNS:-5}"
+          FZF=$(which fzf)
+
+          python3 bench/gen_corpus.py paths /tmp/bench-1m.txt
+          python3 bench/gen_corpus.py words /tmp/bench-words-1m.txt
+
+          python3 bench/bench_vs_fzf.py matrix /tmp/bench-1m.txt results/matrix.json "$RUNS" bzf=./bzf fzf="$FZF" | tee results/matrix.txt
+          python3 bench/bench_vs_fzf.py keys /tmp/bench-words-1m.txt leaeera "$RUNS" results/keys-leaeera.json bzf=./bzf fzf="$FZF" | tee results/keys-leaeera.txt
+          python3 bench/bench_vs_fzf.py keys /tmp/bench-words-1m.txt 'leaeera\x7f\x7f\x7f\x7fxy' "$RUNS" results/keys-backspace.json bzf=./bzf fzf="$FZF" | tee results/keys-backspace.txt
+          python3 bench/bench_vs_fzf.py keys /tmp/bench-words-1m.txt 'lima echo !z' "$RUNS" results/keys-multiterm.json bzf=./bzf fzf="$FZF" | tee results/keys-multiterm.txt
+          python3 bench/bench_vs_fzf.py esc /tmp/bench-1m.txt results/esc.json "$RUNS" bzf=./bzf fzf="$FZF" | tee results/esc.txt
+          python3 bench/bench_vs_fzf.py idle /tmp/bench-1m.txt bzf=./bzf fzf="$FZF" | tee results/idle.txt
+          python3 bench/bench_vs_fzf.py flow /tmp/bench-words-1m.txt results/flow.json ./bzf "$FZF" | tee results/flow.txt
+
+      - name: Write summary
+        if: always()
+        run: |
+          {
+            echo "## bzf vs fzf ${FZF_VERSION} ($(nproc) cores)"
+            for f in matrix keys-leaeera keys-backspace keys-multiterm esc idle flow; do
+              echo "### ${f}"
+              echo '```'
+              tail -n 25 "results/${f}.txt" || echo "not run"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: results/

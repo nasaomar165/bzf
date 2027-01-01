@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+  MAX_GLIBC: "2.34"
+
+jobs:
+  release-linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches package.blood version
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          grep -Eq "version:[[:space:]]*\"${ver}\"" package.blood || {
+            echo "Tag ${GITHUB_REF_NAME} does not match version in package.blood" >&2
+            exit 1
+          }
+
+      - name: Install Clang and LLD
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          ver="${BLOOD_VERSION}"
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          echo "${BLOOD_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          mkdir -p "${dir}"
+          tar -xzf "${tmp}/${archive}" -C "${dir}"
+          test -x "${dir}/blood" && test -s "${dir}/std-store/sysroot.k2"
+          echo "${dir}" >> "$GITHUB_PATH"
+          "${dir}/blood" --version
+
+      - name: Fetch, check, lint, test, and build
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test
+          blood build --release --opt 3 -o bzf
+
+      - name: Verify binary version, behavior, and glibc floor
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          got_ver=$(./bzf --version)
+          test "${got_ver}" = "bzf ${ver}" || {
+            echo "Expected 'bzf ${ver}', got '${got_ver}'" >&2
+            exit 1
+          }
+          out=$(printf 'alpha\nbeta\ngamma\n' | ./bzf --filter 'bet')
+          test "${out}" = "beta"
+
+          max_glibc=$(objdump -T bzf | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)
+          echo "Max required GLIBC symbol: ${max_glibc}"
+          highest=$(printf '%s\n%s\n' "${MAX_GLIBC}" "${max_glibc}" | sort -V | tail -n 1)
+          if [ "${highest}" != "${MAX_GLIBC}" ]; then
+            echo "Binary requires glibc ${max_glibc}, above README floor ${MAX_GLIBC}" >&2
+            exit 1
+          fi
+
+      - name: Package and create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          pkg="bzf-${ver}-linux-x86_64"
+          mkdir -p "dist/${pkg}"
+          cp bzf README.md LICENSE "dist/${pkg}/"
+          tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
+          (cd dist && sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "${GITHUB_REF_NAME}" "dist/${pkg}.tar.gz" dist/SHA256SUMS.txt \
+            --title "bzf ${GITHUB_REF_NAME}" \
+            --generate-notes
