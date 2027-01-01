@@ -13,23 +13,28 @@ bzf --filter 'sig' < lines.txt                # non-interactive
 ## Status
 
 Version 0.1.0, young. Built and measured on Linux x86-64 only, with Blood
-0.0.28 (pre-alpha). Prebuilt binaries are published on GitHub Releases and
-require glibc 2.34+ and an x86-64-v3 CPU (AVX2).
+0.0.28 (pre-alpha). Prebuilt binaries are published on
+[GitHub Releases](https://github.com/nasaomar165/bzf/releases) and require
+glibc 2.34+ and an x86-64-v3 CPU (AVX2).
 
 ## Performance
 
-1,000,000 lines, **2-core** Xeon, against fzf 0.77.0, medians of 5 runs.
-Details and limits: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+1,000,000 lines, **4-core** GitHub Actions runner (`ubuntu-24.04`), against
+fzf 0.77.0, medians of 5 interleaved runs. Full tables, 2→4 core scaling,
+`--filter`, and 2M-line checks: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-| | bzf | fzf |
+| metric | bzf | fzf 0.77.0 |
 |---|---:|---:|
-| peak RSS, empty query | 54.6 MiB | 118.2 MiB |
-| full load (paths) | 57 ms | 131 ms |
-| first draw | 4.7 ms | 36 ms |
+| peak RSS, empty query (paths) | 54.8 MiB | 113.1 MiB |
+| peak RSS, after typing (words) | 68.4 MiB | 200.6 MiB |
+| first draw | 2.8 ms | 29.4 ms |
+| full load (paths / words) | 54.8 / 32.4 ms | 124.1 / 121.5 ms |
+| broad keystroke `l` (675k matches) | 22.4 ms | 59.8 ms |
+| backspace to `lea` (170k matches) | 1.7 ms | 22.2 ms |
 | binary size | 1.1 MiB | 5.5 MiB |
 
-fzf is faster at aborting while input is still streaming (13 ms vs 31.5 ms).
-Nothing has been measured on more than 2 cores, and fzf scales with cores.
+fzf is faster at aborting while input is still streaming (19.6 ms vs 33.1 ms).
+Nothing has been measured on 8+ cores yet.
 
 ## Install
 
