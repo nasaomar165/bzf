@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+
+jobs:
+  check-test-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          ver="${BLOOD_VERSION}"
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          echo "${BLOOD_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          mkdir -p "${dir}"
+          tar -xzf "${tmp}/${archive}" -C "${dir}"
+          test -x "${dir}/blood" && test -s "${dir}/std-store/sysroot.k2"
+          echo "${dir}" >> "$GITHUB_PATH"
+          "${dir}/blood" --version
+
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
+
+      - name: Check, lint, and test
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Release build & smoke test
+        run: |
+          blood build --release --opt 3 -o bzf
+          ./bzf --version
+          out=$(printf 'alpha\nbeta\ngamma\n' | ./bzf --filter 'bet')
+          test "$out" = "beta"
