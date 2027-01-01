@@ -1,0 +1,6 @@
+name = "bzf"
+repository = "https://github.com/nasaomar165/bzf"
+category = "terminal"
+alternatives_to = [
+  { name = "fzf", relation = "partial", notes = "Ports the core of fzf (interactive picker and --filter mode) to Blood, without features such as previews, colors, bind events, or NUL-delimited input. BloodHub has not compared the two." },
+]
