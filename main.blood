@@ -1,0 +1,171 @@
+namespace bzf
+
+pub const VERSION: str = "bzf 0.1.0\n"
+
+const HELP: str = """
+bzf 0.1.0 - a fuzzy finder (Blood port of the fzf core)
+
+usage: bzf [options]
+
+reads lines from stdin; prints the selection (or matches with --filter) to stdout.
+
+options:
+  -q, --query STR    start the search with STR
+  -f, --filter STR   non-interactive filter (STR required; missing STR exits 2)
+  --exact            exact substring matches (highlights exact match spans)
+  -i                 case-insensitive (default: smart)
+  +i                 case-sensitive (default: smart)
+  -1, --select-1     auto-select the only startup match (also with --multi)
+  -0, --exit-0       exit immediately with status 1 if startup has no match
+  -m, --multi        enable multi-select with TAB
+  --height N         draw N rows under the prompt instead of full screen
+  --prompt STR       prompt string (default "> ")
+  -h, --help         this help
+  -v, --version      version
+
+an empty query keeps input order; non-empty --filter prints matches best first
+(exit 1 when nothing matches).
+
+keys: type to search (queued/pasted edits rank once before actions and redraw);
+arrows / ctrl-p / ctrl-n / ctrl-k / ctrl-j move; HOME/END jump;
+ctrl-u clears the query; ctrl-w deletes a word; TAB marks (with -m); unmarking
+and re-marking moves a mark to the end. ENTER prints all marks in mark order
+(including lines hidden by the query), or the current line, and exits 1 if
+nothing is selected and there is no match. ESC / ctrl-g / ctrl-c / ctrl-q abort
+(exit 130). Cursor and scroll position are constrained before every draw.
+
+exit codes: 0 selection/matches; 1 no match or nothing selected; 2 usage error
+or stdin read error; 130 abort.
+
+search terms: 'word (exact), ^word (prefix), word$ (suffix), !word (negate);
+a space separates terms; a backslash escapes a space inside a term.
+"""
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks } {
+        let args: Vec<str> = std.os.args()
+        let cli: Cli = parse_cli(args.view_of())
+        if cli.help {
+            std.sys.Stdio.write_out(HELP) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
+            return 0u8
+        }
+        if cli.version {
+            std.sys.Stdio.write_out(VERSION) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
+            return 0u8
+        }
+        if cli.bad is .Some(msg) {
+            std.sys.Stdio.eprintln("bzf: ${msg}")
+            std.sys.Stdio.eprintln("try 'bzf --help'")
+            return 2u8
+        }
+
+        if cli.filter is .Some(fq) {
+            // --filter streams like the picker does: no whole-input buffer.
+            let lines: Lines = match stdin_lines_from_stdin() {
+                .Ok(ls) => ls
+                .Err(code) => return code
+            }
+            return filter_mode(lines, fq, cli)
+        }
+
+        // Interactive: a terminal-attached stdin keeps the old read-to-EOF
+        // behavior (the keyboard is not a data source); anything else streams.
+        let stdin_char: bool = match stdin_is_chardev() {
+            .Ok(b) => b
+            .Err(_) => {
+                std.sys.Stdio.eprintln("bzf: cannot read stdin")
+                return 2u8
+            }
+        }
+        let lines: Lines = empty_lines()
+        if stdin_char {
+            // the keyboard is not a data source: read it to EOF up front, or
+            // the line feeder would steal the keystrokes
+            match stdin_lines_from_stdin() {
+                .Ok(ls) => lines = ls
+                .Err(code) => return code
+            }
+        }
+        let e: Exit = run_interactive(mut lines, cli.query, cli, stdin_char)
+        if e.picks.len() > 0u64 {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            for i in 0..e.picks.len() {
+                let li: u64 = e.picks[i]
+                out.push_bytes(line_bytes(lines, li))
+                out.push_str("\n")
+            }
+            std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
+        }
+        return e.code
+    }
+}
+
+/// Whether stdin is a character device (a terminal): the streaming UI must
+/// not read such a stdin, or the line feeder would steal the keyboard.
+fn stdin_is_chardev() -> Result<bool, std.os.Errno> needs { std.os.Libc } {
+    let fd: std.os.Fd = std.os.from_raw(0)
+    let r: Result<std.sys.CStat, std.os.Errno> = try std.os.BorrowedFd.fstat(fd.borrow())
+    let _ : i32 = std.os.into_raw(move fd)
+    match r {
+        .Ok(st) => .Ok((std.sys.stat_mode(st) & 0xF000u16) == 0x2000u16)
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Turns a completed stdin read into input lines (kept byte-exact, invalid
+/// UTF-8 included), or an exit code when reading failed.
+fn stdin_lines_from_stdin() -> Result<Lines, u8> needs { std.sys.Stdio } {
+    let lines: Lines = empty_lines()
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        let n: u64 = match try std.sys.Stdio.read_in(mut scratch) {
+            .Ok(k) => k
+            .Err(_) => {
+                std.sys.Stdio.eprintln("bzf: cannot read stdin")
+                return .Err(2u8)
+            }
+        }
+        if n == 0u64 {
+            break
+        }
+        let _ : u64 = feed_chunk(mut lines, scratch.view_of())
+        scratch.clear()
+    }
+    let _ : u64 = feed_eof(mut lines)
+    .Ok(lines)
+}
+
+/// Non-interactive `--filter` mode: every match, best first, original bytes out.
+/// An empty query walks the identity directly — every line in input order —
+/// and builds no match list at all.
+fn filter_mode(lines: Lines, query: str, cli: Cli) -> u8 needs { std.sys.Stdio } {
+    let matcher: fuzzy.Matcher = fuzzy.Matcher.new(cli.case_mode)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if query.is_empty() {
+        let n: u64 = lines_count(lines)
+        let i: u64 = 0u64
+        while i < n {
+            out.push_bytes(line_bytes(lines, i))
+            out.push_str("\n")
+            i += 1u64
+        }
+        std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
+        if n == 0u64 {
+            1u8
+        } else {
+            0u8
+        }
+    } else {
+        let ids: Vec<u32> = ranked_ids(mut matcher, query, lines, cli.exact)
+        for li in ids.view_of() {
+            out.push_bytes(line_bytes(lines, li.to_u64()))
+            out.push_str("\n")
+        }
+        std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
+        if ids.len() == 0u64 {
+            1u8
+        } else {
+            0u8
+        }
+    }
+}

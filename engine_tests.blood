@@ -1,0 +1,2036 @@
+namespace bzf
+
+fn argv_of(v: Vec<str>) -> [str] {
+    v.view_of()
+}
+
+fn lines_of(s: str) -> Lines {
+    split_lines_bytes(std.bytes.of_str(s))
+}
+
+test "split lines basics" {
+    let got: Lines = lines_of("a\nb\n")
+    assert lines_count(got) == 2u64
+    assert line_view(got, 0u64) == "a"
+    assert line_view(got, 1u64) == "b"
+    let tail: Lines = lines_of("a\nb")
+    assert lines_count(tail) == 2u64
+    let none: Lines = lines_of("")
+    assert lines_count(none) == 0u64
+    let crlf: Lines = lines_of("one\r\ntwo\r\n")
+    assert lines_count(crlf) == 2u64
+    assert line_view(crlf, 0u64) == "one"
+    assert line_view(crlf, 1u64) == "two"
+    assert !crlf.overrides.contains(0u32)
+}
+
+test "split lines keeps inner empties and lone newline" {
+    let got: Lines = lines_of("a\n\nb\n")
+    assert lines_count(got) == 3u64
+    assert line_view(got, 0u64) == "a"
+    assert line_view(got, 1u64) == ""
+    assert line_view(got, 2u64) == "b"
+    let lone: Lines = lines_of("\n")
+    assert lines_count(lone) == 1u64
+    assert line_view(lone, 0u64) == ""
+}
+
+test "ranked empty query keeps input order" {
+    let lines: Lines = lines_of("delta\nmu\nsigma\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "", lines, false)
+    assert ids.len() == 3u64
+    assert ids[0u64].to_u64() == 0u64
+    assert ids[1u64].to_u64() == 1u64
+    assert ids[2u64].to_u64() == 2u64
+}
+
+test "ranked orders contiguous match first and drops misses" {
+    let lines: Lines = lines_of("ab\na-b\naxxb\nzzz\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "ab", lines, false)
+    assert ids.len() == 3u64
+    assert ids[0u64].to_u64() == 0u64
+}
+
+test "ranked no match yields empty" {
+    let lines: Lines = lines_of("alpha\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "qq", lines, false)
+    assert ids.len() == 0u64
+}
+
+test "ranked anchored prefix term" {
+    let lines: Lines = lines_of("xor\nbox\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "^x", lines, false)
+    assert ids.len() == 1u64
+    assert ids[0u64].to_u64() == 0u64
+}
+
+test "highlight spots mark matched bytes" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "ab", "a-b")
+    assert spots.len() == 2u64
+    assert spots[0u64] == 0u64
+    assert spots[1u64] == 2u64
+}
+
+test "highlight spots skip prefixed terms" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "'ab ^cd", "abcd")
+    assert spots.len() == 0u64
+}
+
+test "highlight runs merge adjacent chars and keep char boundaries" {
+    let runs: Vec<Run> = highlight_runs([0u64, 2u64, 3u64], "abcd")
+    assert runs.len() == 2u64
+    assert runs[0u64].from == 0u64
+    assert runs[0u64].to == 1u64
+    assert runs[1u64].from == 2u64
+    assert runs[1u64].to == 4u64
+}
+
+test "highlight runs expand a multibyte char to its whole span" {
+    // matches inside the Arabic word "مرحبا": bytes 0,1 (م) and 6,7 (ب)
+    let runs: Vec<Run> = highlight_runs([0u64, 6u64], "مرحبا")
+    assert runs.len() == 2u64
+    assert runs[0u64].from == 0u64
+    assert runs[0u64].to == 2u64
+    assert runs[1u64].from == 6u64
+    assert runs[1u64].to == 8u64
+}
+
+test "drop last char edits" {
+    assert drop_last_char("abc") == "ab"
+    assert drop_last_char("") == ""
+    assert drop_last_char("ö") == ""
+    assert drop_last_char("aö") == "a"
+    assert drop_last_char("مرحبا مرحبا") == "مرحبا مرحب"
+}
+
+test "drop last word edits" {
+    assert drop_last_word("hello wor") == "hello "
+    assert drop_last_word("hello") == ""
+    assert drop_last_word("hello  ") == ""
+    assert drop_last_word("") == ""
+}
+
+test "cli parse basic" {
+    let v: Vec<str> = []
+    v.push("-q")
+    v.push("hi")
+    v.push("--multi")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.query == "hi"
+    assert cli.multi
+    assert cli.bad is .None
+}
+
+test "cli parse filter and exact and case" {
+    let v: Vec<str> = []
+    v.push("--filter=abc")
+    v.push("--exact")
+    v.push("-i")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.filter is .Some("abc")
+    assert cli.exact
+    assert cli.case_mode is .Insensitive
+}
+
+test "cli parse select and exit flags plus height prompt" {
+    let v: Vec<str> = []
+    v.push("-1")
+    v.push("-0")
+    v.push("--height")
+    v.push("10")
+    v.push("--prompt")
+    v.push("# ")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.select_1
+    assert cli.exit_0
+    assert cli.height == 10u16
+    assert cli.prompt == "# "
+}
+
+test "cli parse rejects unknown option" {
+    let v: Vec<str> = []
+    v.push("--bogus")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.bad is .Some(_)
+}
+
+test "cli parse missing value" {
+    let v: Vec<str> = []
+    v.push("-q")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.bad is .Some(_)
+}
+
+fn ui_test_state(ids_v: Vec<u64>) -> State {
+    let ids: Vec<u32> = []
+    for i in ids_v.view_of() {
+        ids.push(i.to_u32())
+    }
+    State {
+        query: "",
+        list: MatchList.Ranked { ids: ids },
+        rh: new_result_history(),
+        pos: 0u64,
+        top: 0u64,
+        list_rows: 5u64,
+        marked: std.Set.new<u64>(),
+        mark_order: [],
+        picks: [],
+        code: 1u8,
+        running: true,
+        dirty: false,
+        held: [],
+    }
+}
+
+test "enter outputs all marked lines in mark order even when hidden" {
+    let lines: Lines = lines_of("zero\none\ntwo\nthree\n")
+    let cli: Cli = Cli { multi: true }
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u64> = [0u64, 1u64, 2u64, 3u64]
+    let st: State = ui_test_state(ids)
+
+    st.pos = 2u64
+    handle_key(mut st, terminal.KEY_TAB, 0u8, cli)
+    st.pos = 0u64
+    handle_key(mut st, terminal.KEY_TAB, 0u8, cli)
+
+    st.pos = 2u64
+    handle_key(mut st, terminal.KEY_TAB, 0u8, cli)
+    st.pos = 2u64
+    handle_key(mut st, terminal.KEY_TAB, 0u8, cli)
+
+    st.query = "zero"
+    st.list = MatchList.Ranked { ids: ranked_ids(mut m, st.query, lines, false) }
+    st.pos = 0u64
+    handle_key(mut st, terminal.KEY_ENTER, 0u8, cli)
+
+    assert !st.running
+    assert st.code == 0u8
+    assert st.picks.len() == 2u64
+    assert st.picks[0u64] == 0u64
+    assert st.picks[1u64] == 2u64
+}
+
+test "enter with no marks and no match exits one" {
+    let cli: Cli = Cli {}
+    let empty: Vec<u64> = []
+    let st: State = ui_test_state(empty)
+    handle_key(mut st, terminal.KEY_ENTER, 0u8, cli)
+    assert !st.running
+    assert st.picks.is_empty()
+    assert st.code == 1u8
+}
+
+test "escape abort exits 130" {
+    let cli: Cli = Cli {}
+    let ids: Vec<u64> = [0u64]
+    let st: State = ui_test_state(ids)
+    handle_key(mut st, terminal.KEY_ESCAPE, 0u8, cli)
+    assert !st.running
+    assert st.code == 130u8
+}
+
+test "ctrl-g abort exits 130" {
+    let cli: Cli = Cli {}
+    let ids: Vec<u64> = [0u64]
+    let st: State = ui_test_state(ids)
+    handle_key(mut st, 'g', terminal.MOD_CTRL, cli)
+    assert !st.running
+    assert st.code == 130u8
+}
+
+test "ctrl-q abort exits 130" {
+    let cli: Cli = Cli {}
+    let ids: Vec<u64> = [0u64]
+    let st: State = ui_test_state(ids)
+    handle_key(mut st, 'q', terminal.MOD_CTRL, cli)
+    assert !st.running
+    assert st.code == 130u8
+}
+
+test "exit-0 startup with no match exits one" {
+    let cli: Cli = Cli { exit_0: true }
+    let e: Exit = startup_exit(0u64, 0u64, cli).unwrap_or(Exit { picks: [], code: 0u8 })
+    assert e.picks.is_empty()
+    assert e.code == 1u8
+}
+
+test "select-1 works with multi for one match" {
+    let cli: Cli = Cli { select_1: true, multi: true }
+    let e: Exit = startup_exit(1u64, 7u64, cli).unwrap_or(Exit { picks: [], code: 99u8 })
+    assert e.code == 0u8
+    assert e.picks.len() == 1u64
+    assert e.picks[0u64] == 7u64
+}
+
+test "select-1 with no match never auto selects or indexes" {
+    let cli: Cli = Cli { select_1: true, multi: true }
+    let res: Option<Exit> = startup_exit(0u64, 0u64, cli)
+    assert res is .None
+}
+
+test "cli -f without value is usage error" {
+    let args: Vec<str> = ["-f"]
+    let cli: Cli = parse_cli(args.view_of())
+    assert cli.filter is .None
+    assert cli.bad is .Some(_)
+}
+
+test "cli --filter without value is usage error" {
+    let args: Vec<str> = ["--filter"]
+    let cli: Cli = parse_cli(args.view_of())
+    assert cli.filter is .None
+    assert cli.bad is .Some(_)
+}
+
+test "filter mode empty query keeps input order" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = lines_of("delta\nmu\nsigma\n")
+        let cli: Cli = Cli {}
+        let code: u8 = filter_mode(lines, "", cli)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == "delta\nmu\nsigma\n"
+    }
+}
+
+/// A `std.sys.Stdio` whose stdin read always fails; every write goes to the
+/// captured layer below it. This is the fault-injection shape the Capture
+/// docs prescribe: Capture on the outside, a narrower wrapper inside.
+layer ReadFailStdio: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let _ = into
+        fail std.sys.io_of(std.os.ENOTSUP, "<stdin>")
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_out(bytes)?
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_err_bytes(bytes)?
+    }
+    fn eprintln(s: str) {
+        std.sys.Stdio.eprintln(s)
+    }
+    fn is_tty(fd: i32) -> bool {
+        std.sys.Stdio.is_tty(fd)
+    }
+}
+
+test "stdin read error exits two instead of no match" {
+    provide { std.sys.Stdio.Capture, ReadFailStdio } {
+        let loaded: Result<Lines, u8> = stdin_lines_from_stdin()
+        let code: u8 = match loaded {
+            .Ok(_) => 0u8
+            .Err(c) => c
+        }
+        assert code == 2u8
+        let err_out: str = std.sys.Stdio.Capture.stderr_text() ?? "<capture stderr was not valid UTF-8>"
+        assert err_out.contains("cannot read stdin")
+    }
+}
+
+fn invalid_lines() -> Lines {
+    // "first\nbad\xffline\nthird\n": line 1 is not valid UTF-8.
+    let v: Vec<u8> = std.bytes.of_str("first\nbad")
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("line\nthird\n").view_of())
+    split_lines_bytes(move v)
+}
+
+test "stdin invalid utf-8 keeps every line" {
+    provide { std.sys.Stdio.Capture } {
+        // feed real stdin bytes, then run the actual streaming loader
+        let v: Vec<u8> = std.bytes.of_str("first\nbad")
+        v.push(0xffu8)
+        v.push_bytes(std.bytes.of_str("line\nthird\n").view_of())
+        std.sys.Stdio.Capture.feed(v.view_of())
+        let ls: Lines = match stdin_lines_from_stdin() {
+            .Ok(l) => l
+            .Err(_) => lines_of("")
+        }
+        assert lines_count(ls) == 3u64
+        assert line_view(ls, 0u64) == "first"
+        assert line_view(ls, 1u64) == "bad?line"
+        assert line_view(ls, 2u64) == "third"
+        assert !ls.overrides.contains(0u32)
+        assert ls.overrides.contains(1u32)
+        assert !ls.overrides.contains(2u32)
+        let err: Vec<u8> = std.sys.Stdio.Capture.stderr_bytes()
+        assert err.is_empty()
+    }
+}
+
+test "shadow replaces invalid bytes one for one and keeps raw length" {
+    let ls: Lines = invalid_lines()
+    // shadow byte length == raw length, so offsets map 1:1
+    let shadow: view str = line_view(ls, 1u64)
+    assert shadow == "bad?line"
+    assert shadow.len() == line_len(ls, 1u64)
+    // the original bytes are kept byte-exact for output
+    let orig: [u8] = line_bytes(ls, 1u64)
+    assert shadow.len() == orig.len()
+    let want: Vec<u8> = std.bytes.of_str("bad")
+    want.push(0xffu8)
+    want.push_bytes(std.bytes.of_str("line").view_of())
+    assert std.bytes.cmp(orig, want.view_of()) is .Equal
+    assert orig[0u64] == 'b'
+    assert orig[3u64] == 0xffu8
+    assert orig[orig.len() - 1u64] == 'e'
+}
+
+test "shadow never splits a valid multibyte char" {
+    // raw: 'a' 你(e4 bd a0) ff 'z' -> shadow "a你?z", same 6-byte length
+    let v: Vec<u8> = std.bytes.of_str("a")
+    v.push_bytes(std.bytes.of_str("你").view_of())
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("z").view_of())
+    let ls: Lines = split_lines_bytes(move v)
+    assert lines_count(ls) == 1u64
+    let shadow: view str = line_view(ls, 0u64)
+    assert shadow.len() == 6u64
+    assert shadow == "a你?z"
+    assert ls.overrides.contains(0u32)
+    // truncated 3-byte sequence at line end: both bytes invalid, replaced per byte
+    let w: Vec<u8> = std.bytes.of_str("abc")
+    w.push_bytes([0xe4u8, 0xb8u8])
+    let lt: Lines = split_lines_bytes(move w)
+    assert line_view(lt, 0u64) == "abc??"
+    assert line_len(lt, 0u64) == 5u64
+    assert lt.overrides.contains(0u32)
+}
+
+test "crlf strip applies to malformed lines too" {
+    let v: Vec<u8> = std.bytes.of_str("one\r\ntw")
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("o\r\n").view_of())
+    let ls: Lines = split_lines_bytes(move v)
+    assert lines_count(ls) == 2u64
+    assert line_view(ls, 0u64) == "one"
+    assert line_view(ls, 1u64) == "tw?o"
+    assert line_len(ls, 1u64) == 4u64
+    assert !ls.overrides.contains(0u32)
+    assert ls.overrides.contains(1u32)
+}
+
+test "filter mode outputs original bytes exactly" {
+    provide { std.sys.Stdio.Capture } {
+        let ls: Lines = invalid_lines()
+        let cli: Cli = Cli {}
+        let code: u8 = filter_mode(ls, "line", cli)
+        assert code == 0u8
+        let want: Vec<u8> = std.bytes.of_str("bad")
+        want.push(0xffu8)
+        want.push_bytes(std.bytes.of_str("line\n").view_of())
+        let out: Vec<u8> = std.sys.Stdio.Capture.stdout_bytes()
+        assert std.bytes.cmp(out.view_of(), want.view_of()) is .Equal
+    }
+}
+
+test "filter mode empty query round-trips raw input" {
+    provide { std.sys.Stdio.Capture } {
+        let ls: Lines = invalid_lines()
+        let cli: Cli = Cli {}
+        let code: u8 = filter_mode(ls, "", cli)
+        assert code == 0u8
+        let v: Vec<u8> = std.bytes.of_str("first\nbad")
+        v.push(0xffu8)
+        v.push_bytes(std.bytes.of_str("line\nthird\n").view_of())
+        let out: Vec<u8> = std.sys.Stdio.Capture.stdout_bytes()
+        assert std.bytes.cmp(out.view_of(), v.view_of()) is .Equal
+    }
+}
+
+test "highlight on a malformed line maps to raw byte offsets" {
+    let ls: Lines = invalid_lines()
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let shadow: view str = line_view(ls, 1u64)
+    let spots: Vec<u64> = highlight_spots_mode(mut m, "line", shadow, false, .Smart)
+    assert spots.len() == 4u64
+    assert spots[0u64] == 4u64
+    assert spots[3u64] == 7u64
+    let runs: Vec<Run> = highlight_runs(spots.view_of(), shadow)
+    assert runs.len() == 1u64
+    assert runs[0u64].from == 4u64
+    assert runs[0u64].to == 8u64
+    // those shadow offsets address the same bytes in the original line
+    // (the shadow replaced each invalid byte one for one)
+    let orig: [u8] = line_bytes(ls, 1u64)
+    assert std.bytes.cmp(orig[runs[0u64].from .. runs[0u64].to], std.bytes.of_str("line").view_of()) is .Equal
+    // the invalid byte is never highlighted and never split-loose
+    assert orig[3u64] == 0xffu8
+}
+
+test "highlight never splits a valid multibyte char next to an invalid byte" {
+    // raw: 你(e4 bd a0) ff 好(e5 a5 bd) -> shadow "你?好"
+    let v: Vec<u8> = std.bytes.of_str("")
+    v.push_bytes(std.bytes.of_str("你").view_of())
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("好").view_of())
+    let ls: Lines = split_lines_bytes(move v)
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let shadow: view str = line_view(ls, 0u64)
+    assert shadow.len() == 7u64
+    let spots: Vec<u64> = highlight_spots_mode(mut m, "好", shadow, false, .Smart)
+    assert spots.len() == 3u64
+    let runs: Vec<Run> = highlight_runs(spots.view_of(), shadow)
+    assert runs.len() == 1u64
+    // the run starts after 你 (bytes 0..3) and covers exactly 好 (bytes 4..7)
+    assert runs[0u64].from == 4u64
+    assert runs[0u64].to == 7u64
+    let orig: [u8] = line_bytes(ls, 0u64)
+    assert std.bytes.cmp(orig[4u64 .. 7u64], std.bytes.of_str("好").view_of()) is .Equal
+}
+
+test "constrain keeps cursor visible after viewport shrink" {
+    let mut_ids: Vec<u64> = []
+    for i in 0..10u64 {
+        mut_ids.push(i)
+    }
+    let st: State = ui_test_state(mut_ids)
+    st.pos = 7u64
+    st.top = 5u64
+    st.list_rows = 4u64
+    st.list_rows = 2u64
+    constrain(mut st)
+    assert st.pos == 7u64
+    assert st.top <= st.pos
+    assert st.pos < st.top + st.list_rows
+    assert st.top + st.list_rows <= 10u64
+}
+
+test "constrain on empty list zeroes pos and top" {
+    let empty: Vec<u64> = []
+    let st: State = ui_test_state(empty)
+    st.pos = 4u64
+    st.top = 3u64
+    constrain(mut st)
+    assert st.pos == 0u64
+    assert st.top == 0u64
+}
+
+test "exact highlight uses exact substring not fuzzy positions" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots_mode(mut m, "ab", "a-b ab", true, .Smart)
+    assert spots.len() == 2u64
+    assert spots[0u64] == 4u64
+    assert spots[1u64] == 5u64
+}
+
+test "exact highlight respects smart case sensitivity" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots_mode(mut m, "AB", "ab AB", true, .Smart)
+    assert spots.len() == 2u64
+    assert spots[0u64] == 3u64
+    assert spots[1u64] == 4u64
+}
+
+test "pending edits rank once after queued keys" {
+    let lines: Lines = lines_of("alpha\nbeta\ngamma\n")
+    let cli: Cli = Cli {}
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u64> = [0u64, 1u64, 2u64]
+    let st: State = ui_test_state(ids)
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 3u64, ranked_valid: true, query_unchanged: true }
+
+    dispatch_key(mut st, 'b', 0u8, cli, mut rk, mut m, lines)
+    assert st.query == "b"
+    assert matches_len(st.list, st.rh) == 3u64
+    dispatch_key(mut st, 'e', 0u8, cli, mut rk, mut m, lines)
+    dispatch_key(mut st, 't', 0u8, cli, mut rk, mut m, lines)
+    assert st.query == "bet"
+    assert matches_len(st.list, st.rh) == 3u64
+
+    let ran_once: bool = refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert ran_once
+    assert matches_len(st.list, st.rh) == 1u64
+    assert match_gid(st.list, st.rh, 0u64) == 1u64
+    assert !refresh_pending(mut st, mut rk, mut m, lines, false)
+}
+
+test "pending edits rank before movement" {
+    let lines: Lines = lines_of("alpha\nbeta\n")
+    let cli: Cli = Cli {}
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u64> = [0u64, 1u64]
+    let st: State = ui_test_state(ids)
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 2u64, ranked_valid: true, query_unchanged: true }
+
+    dispatch_key(mut st, 'b', 0u8, cli, mut rk, mut m, lines)
+    assert matches_len(st.list, st.rh) == 2u64
+    dispatch_key(mut st, terminal.KEY_DOWN, 0u8, cli, mut rk, mut m, lines)
+    assert matches_len(st.list, st.rh) == 1u64
+    assert match_gid(st.list, st.rh, 0u64) == 1u64
+    assert st.pos == 0u64
+    assert !refresh_pending(mut st, mut rk, mut m, lines, false)
+}
+
+test "pending edits rank before TAB and ENTER" {
+    let lines: Lines = lines_of("alpha\nbeta\n")
+    let cli_tab: Cli = Cli { multi: true }
+    let cli: Cli = Cli {}
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids1: Vec<u64> = [0u64, 1u64]
+    let st1: State = ui_test_state(ids1)
+    let rk1: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 2u64, ranked_valid: true, query_unchanged: true }
+
+    dispatch_key(mut st1, 'b', 0u8, cli_tab, mut rk1, mut m, lines)
+    assert matches_len(st1.list, st1.rh) == 2u64
+    dispatch_key(mut st1, terminal.KEY_TAB, 0u8, cli_tab, mut rk1, mut m, lines)
+    assert st1.marked.contains(1u64)
+    assert !st1.marked.contains(0u64)
+
+    let ids2: Vec<u64> = [0u64, 1u64]
+    let st2: State = ui_test_state(ids2)
+    let rk2: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 2u64, ranked_valid: true, query_unchanged: true }
+    dispatch_key(mut st2, 'b', 0u8, cli, mut rk2, mut m, lines)
+    assert matches_len(st2.list, st2.rh) == 2u64
+    dispatch_key(mut st2, terminal.KEY_ENTER, 0u8, cli, mut rk2, mut m, lines)
+    assert st2.picks.len() == 1u64
+    assert st2.picks[0u64] == 1u64
+}
+
+test "adopted lines merge into the ranked order" {
+    let lines: Lines = lines_of("alpha\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let full0: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 1u64, false)
+    let st: State = ui_test_state([])
+    st.query = "a"
+    st.list = MatchList.Ranked { ids: ids_of(full0.view_of()) }
+    let rk: Ranker = Ranker { ranked: full0, scratch: [], ranked_upto: 1u64, ranked_valid: true, query_unchanged: true }
+
+    let added: u64 = feed_chunk(mut lines, std.bytes.of_str("beta\n").view_of())
+    assert added == 1u64
+    assert lines_count(lines) == 2u64
+
+    let ran: bool = refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert ran
+    let want: Vec<u32> = ids_of(rank_scored(mut m, "a", lines, 0u64, 2u64, false).view_of())
+    assert matches_len(st.list, st.rh) == want.len()
+    for i in 0..want.len() {
+        assert match_gid(st.list, st.rh, i) == want[i].to_u64()
+    }
+    assert !refresh_pending(mut st, mut rk, mut m, lines, false)
+}
+
+fn weird_input() -> Vec<u8> {
+    // a\n b\r\n c\n \n ba\xff d\xe4\xbdo\ntail   (你 split across chunks later)
+    let v: Vec<u8> = std.bytes.of_str("a\nb\r\nc\n\nba")
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("d").view_of())
+    v.push_bytes(std.bytes.of_str("你").view_of())
+    v.push_bytes(std.bytes.of_str("\ntail").view_of())
+    v
+}
+
+test "feed chunk matches split lines byte for byte" {
+    let whole: Lines = split_lines_bytes(weird_input())
+    assert lines_count(whole) == 6u64
+    assert line_view(whole, 4u64) == "ba?d你"
+    assert line_view(whole, 5u64) == "tail"
+    assert whole.overrides.contains(4u32)
+
+    let got: Lines = empty_lines()
+    let v: Vec<u8> = weird_input()
+    let d: [u8] = v.view_of()
+    // chunk boundaries inside \r\n, mid-UTF-8, and mid-word
+    let _ : u64 = feed_chunk(mut got, d[0u64..3u64])
+    let _ : u64 = feed_chunk(mut got, d[3u64..6u64])
+    let _ : u64 = feed_chunk(mut got, d[6u64..13u64])
+    let _ : u64 = feed_chunk(mut got, d[13u64..17u64])
+    let _ : u64 = feed_chunk(mut got, d[17u64..20u64])
+    assert lines_count(got) == 5u64
+    let final: u64 = feed_eof(mut got)
+    assert final == 1u64
+
+    assert lines_count(got) == lines_count(whole)
+    for i in 0..lines_count(whole) {
+        assert line_view(got, i) == line_view(whole, i)
+        assert line_len(got, i) == line_len(whole, i)
+        assert got.overrides.contains(i.to_u32()) == whole.overrides.contains(i.to_u32())
+        assert std.bytes.cmp(line_bytes(got, i), line_bytes(whole, i)) is .Equal
+    }
+}
+
+test "feed chunk keeps inner empties and lone newline" {
+    let got: Lines = empty_lines()
+    let _ : u64 = feed_chunk(mut got, std.bytes.of_str("a\n").view_of())
+    let _ : u64 = feed_chunk(mut got, std.bytes.of_str("\n").view_of())
+    let _ : u64 = feed_chunk(mut got, std.bytes.of_str("b\n").view_of())
+    let _ : u64 = feed_eof(mut got)
+    assert lines_count(got) == 3u64
+    assert line_view(got, 0u64) == "a"
+    assert line_view(got, 1u64) == ""
+    assert line_view(got, 2u64) == "b"
+    // trailing newline after the last line: no phantom empty line
+    let got2: Lines = empty_lines()
+    let _ : u64 = feed_chunk(mut got2, std.bytes.of_str("x\n").view_of())
+    let none: u64 = feed_eof(mut got2)
+    assert none == 0u64
+    assert lines_count(got2) == 1u64
+}
+
+test "merge scored matches ranking everything at once" {
+    let lines: Lines = split_lines_bytes(std.bytes.of_str("ab\na-b\naxxb\nab\nzzz\na b\nAB-ab\naab\ncab\nab-ab\nb\nabab\n"))
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+
+    let full: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 12u64, false)
+    let step1: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 4u64, false)
+    let step2: Vec<Scored> = rank_scored(mut m, "ab", lines, 4u64, 4u64, false)
+    let step3: Vec<Scored> = rank_scored(mut m, "ab", lines, 8u64, 4u64, false)
+    let merged12: Vec<Scored> = merge_scored(step1.view_of(), step2.view_of())
+    let merged: Vec<Scored> = merge_scored(merged12.view_of(), step3.view_of())
+
+    assert full.len() == merged.len()
+    for i in 0..full.len() {
+        assert full[i].gid == merged[i].gid
+        assert full[i].score == merged[i].score
+        assert full[i].len == merged[i].len
+    }
+    // no-match query: both empty
+    let nm_full: Vec<Scored> = rank_scored(mut m, "qqq", lines, 0u64, 12u64, false)
+    let nm_part: Vec<Scored> = rank_scored(mut m, "qqq", lines, 0u64, 5u64, false)
+    let nm_rest: Vec<Scored> = rank_scored(mut m, "qqq", lines, 5u64, 7u64, false)
+    let nm: Vec<Scored> = merge_scored(nm_part.view_of(), nm_rest.view_of())
+    assert nm_full.len() == 0u64
+    assert nm.len() == 0u64
+}
+
+test "merge scored empty query keeps input order" {
+    let lines: Lines = lines_of("delta\nmu\nsigma\nomega\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let full: Vec<Scored> = rank_scored(mut m, "", lines, 0u64, 4u64, false)
+    let a: Vec<Scored> = rank_scored(mut m, "", lines, 0u64, 2u64, false)
+    let b: Vec<Scored> = rank_scored(mut m, "", lines, 2u64, 2u64, false)
+    let merged: Vec<Scored> = merge_scored(a.view_of(), b.view_of())
+    assert full.len() == 4u64
+    assert merged.len() == 4u64
+    for i in 0..4u64 {
+        assert merged[i].gid == full[i].gid
+        assert merged[i].gid == i.to_u32()
+    }
+}
+
+// ─── Step 1C: the identity list, 32-bit records, in-place reuse ─────────────
+
+test "matchlist identity holds a count only and indexes directly" {
+    // the identity: a count and direct gid math — no list behind it
+    let id: MatchList = identity_list(7u64)
+    assert matches_len(id, new_result_history()) == 7u64
+    assert match_gid(id, new_result_history(), 0u64) == 0u64
+    assert match_gid(id, new_result_history(), 6u64) == 6u64
+    assert take_ids(move id).is_empty()
+    assert matches_len(identity_list(0u64), new_result_history()) == 0u64
+    // the ranked list: an actual gid list, indexed in order
+    let ranked: MatchList = MatchList.Ranked { ids: [5u32, 2u32] }
+    assert matches_len(ranked, new_result_history()) == 2u64
+    assert match_gid(ranked, new_result_history(), 0u64) == 5u64
+    assert match_gid(ranked, new_result_history(), 1u64) == 2u64
+    assert take_ids(move ranked).len() == 2u64
+}
+
+test "rank_list_into refills the ids buffer of the previous list" {
+    // a Ranked list's ids buffer is refilled in place and re-packed
+    let list: MatchList = MatchList.Ranked { ids: [7u32, 8u32] }
+    let scored: Vec<Scored> = [
+        Scored { score: 0i32, len: 0u32, gid: 3u32 },
+        Scored { score: 0i32, len: 0u32, gid: 1u32 },
+    ]
+    let out: MatchList = rank_list_into(move list, scored.view_of())
+    assert matches_len(out, new_result_history()) == 2u64
+    assert match_gid(out, new_result_history(), 0u64) == 3u64
+    assert match_gid(out, new_result_history(), 1u64) == 1u64
+    // an identity list has no buffer: the refill packs a fresh Ranked one
+    let out2: MatchList = rank_list_into(move identity_list(9u64), scored.view_of())
+    assert matches_len(out2, new_result_history()) == 2u64
+    assert match_gid(out2, new_result_history(), 1u64) == 1u64
+}
+
+test "startup decisions read the identity count directly" {
+    let cli: Cli = Cli { select_1: true }
+    // one line: the identity's single match is line 0
+    match startup_exit(1u64, 0u64, cli) {
+        .Some(e) => {
+            assert e.code == 0u8
+            assert e.picks.len() == 1u64
+            assert e.picks[0u64] == 0u64
+        }
+        .None => assert false
+    }
+    // zero lines: exit-0 fires from the count alone
+    let cli0: Cli = Cli { exit_0: true }
+    match startup_exit(0u64, 0u64, cli0) {
+        .Some(e) => assert e.code == 1u8
+        .None => assert false
+    }
+    // many lines: no decision
+    assert startup_exit(5u64, 0u64, cli) is .None
+}
+
+test "score_i32 saturates at the i32 edges and keeps mid values exact" {
+    assert score_i32(2147483647i64) == 2147483647i32
+    assert score_i32(2147483648i64) == 2147483647i32
+    assert score_i32(9223372036854775807i64) == 2147483647i32
+    assert score_i32(-2147483648i64) == -2147483648i32
+    assert score_i32(-2147483649i64) == -2147483648i32
+    assert score_i32(-9223372036854775808i64) == -2147483648i32
+    assert score_i32(0i64) == 0i32
+    assert score_i32(16i64) == 16i32
+    assert score_i32(-3i64) == -3i32
+    // monotone across the saturation seam: a bigger i64 never orders lower
+    assert score_i32(2147483648i64) >= score_i32(2147483647i64)
+    assert score_i32(-2147483649i64) <= score_i32(-2147483648i64)
+}
+
+test "sort_rows orders boundary-value scores with ties by length then gid" {
+    // scores on the i32 edges (comparator fallback path): the equal
+    // saturated maxima tie, and the order falls back to (len asc, gid asc)
+    let rows: Vec<Row> = [
+        Row { index: 3u32, score: -2147483648i32, len: 2u32 },
+        Row { index: 1u32, score: 2147483647i32, len: 9u32 },
+        Row { index: 0u32, score: 2147483647i32, len: 9u32 },
+        Row { index: 2u32, score: 2147483647i32, len: 4u32 },
+        Row { index: 4u32, score: 0i32, len: 1u32 },
+    ]
+    sort_rows(mut rows)
+    assert rows[0u64].index == 2u32
+    assert rows[1u64].index == 0u32
+    assert rows[2u64].index == 1u32
+    assert rows[3u64].index == 4u32
+    assert rows[4u64].index == 3u32
+}
+
+test "counting sort shortcuts keep the tie order by length then gid" {
+    // rows arrive from rank_rows in gid order; the shortcuts are stable, so
+    // equal (score, len) keep that order — the (len asc, gid asc) contract.
+    // span 0: the pure-length counting path (every score equal)
+    let rows: Vec<Row> = [
+        Row { index: 0u32, score: 5i32, len: 7u32 },
+        Row { index: 1u32, score: 5i32, len: 3u32 },
+        Row { index: 2u32, score: 5i32, len: 3u32 },
+    ]
+    sort_rows(mut rows)
+    assert rows[0u64].index == 1u32
+    assert rows[1u64].index == 2u32
+    assert rows[2u64].index == 0u32
+    // small span: the two-pass counting path with score ties inside
+    let rows2: Vec<Row> = [
+        Row { index: 0u32, score: 4i32, len: 2u32 },
+        Row { index: 1u32, score: 5i32, len: 2u32 },
+        Row { index: 2u32, score: 4i32, len: 1u32 },
+        Row { index: 3u32, score: 4i32, len: 1u32 },
+    ]
+    sort_rows(mut rows2)
+    assert rows2[0u64].index == 1u32
+    assert rows2[1u64].index == 2u32
+    assert rows2[2u64].index == 3u32
+    assert rows2[3u64].index == 0u32
+}
+
+test "merge keeps boundary-value scores ordered and saturated ties by gid" {
+    // two rank_lines-ordered lists whose scores sit on the i32 edges
+    let hi: Vec<Scored> = [
+        Scored { score: 2147483647i32, len: 2u32, gid: 1u32 },
+        Scored { score: 2147483647i32, len: 2u32, gid: 4u32 },
+    ]
+    let lo: Vec<Scored> = [
+        Scored { score: -2147483648i32, len: 1u32, gid: 0u32 },
+    ]
+    let merged: Vec<Scored> = merge_scored(hi.view_of(), lo.view_of())
+    assert merged.len() == 3u64
+    assert merged[0u64].gid == 1u32
+    assert merged[1u64].gid == 4u32
+    assert merged[2u64].gid == 0u32
+    // the in-place merge equals the fresh-buffer merge, including when one
+    // side is exhausted before the other
+    let a: Vec<Scored> = [
+        Scored { score: 10i32, len: 2u32, gid: 0u32 },
+        Scored { score: 3i32, len: 1u32, gid: 2u32 },
+    ]
+    let b: Vec<Scored> = [
+        Scored { score: 7i32, len: 3u32, gid: 1u32 },
+        Scored { score: 3i32, len: 1u32, gid: 5u32 },
+        Scored { score: -1i32, len: 9u32, gid: 3u32 },
+    ]
+    let want: Vec<Scored> = merge_scored(a.view_of(), b.view_of())
+    let got: Vec<Scored> = a.clone()
+    merge_scored_into(mut got, b.view_of())
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i].gid == want[i].gid
+        assert got[i].score == want[i].score
+        assert got[i].len == want[i].len
+    }
+    // merging into an empty list copies the other side wholesale
+    let empty: Vec<Scored> = []
+    merge_scored_into(mut empty, want.view_of())
+    assert empty.len() == want.len()
+    for i in 0..want.len() {
+        assert empty[i].gid == want[i].gid
+    }
+}
+
+test "identity and ranked lists switch across query edits" {
+    let lines: Lines = lines_of("ab\nzz\naxxb\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let st: State = ui_test_state([])
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 0u64, ranked_valid: true, query_unchanged: true }
+
+    // startup: an empty query commits the identity of the line count, and
+    // nothing is ranked
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 3u64
+    assert match_gid(st.list, st.rh, 2u64) == 2u64
+    assert rk.ranked.is_empty()
+
+    // type: a Ranked list is committed, ordered by the query
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 2u64
+    assert match_gid(st.list, st.rh, 0u64) == 0u64
+    assert match_gid(st.list, st.rh, 1u64) == 2u64
+    assert rk.ranked.len() == 2u64
+
+    // ctrl-u: back to the identity — count intact, ranked cleared, no list
+    st.query = ""
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 3u64
+    assert match_gid(st.list, st.rh, 1u64) == 1u64
+    assert rk.ranked.is_empty()
+
+    // retype: Ranked again, with the same content as the first edit's list
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 2u64
+    assert match_gid(st.list, st.rh, 0u64) == 0u64
+    assert match_gid(st.list, st.rh, 1u64) == 2u64
+
+    // lines arriving under an unchanged empty query grow the identity count
+    // only: still no ranking, no list
+    st.query = ""
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let added: u64 = feed_chunk(mut lines, std.bytes.of_str("extra\n").view_of())
+    assert added == 1u64
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 4u64
+    assert rk.ranked.is_empty()
+}
+
+// ─── Step 2: the instant backspace cache ────────────────────────────────────
+
+test "result history archives and serves the exact query and line count" {
+    let rh: ResultHistory = new_result_history()
+    let ids: Vec<u32> = [0u32, 2u32]
+    result_history_archive(mut rh, "ab", 3u64, ids.view_of(), .None)
+    // an exact (query, line count) match hits
+    assert result_history_lookup(rh, "ab", 3u64) is .Some(_)
+    // new lines arrived: a safe miss
+    assert result_history_lookup(rh, "ab", 4u64) is .None
+    // a different query misses
+    assert result_history_lookup(rh, "a", 3u64) is .None
+    // re-archiving the same (query, count) does not duplicate
+    result_history_archive(mut rh, "ab", 3u64, ids.view_of(), .None)
+    assert rh.bytes == result_history_entry_bytes("ab", 2u64)
+    // the empty query is never archived
+    result_history_archive(mut rh, "", 3u64, ids.view_of(), .None)
+    assert result_history_lookup(rh, "", 3u64) is .None
+}
+
+test "result history evicts oldest first under the byte cap" {
+    // three entries that do not fit together: the third evicts the first
+    let rh: ResultHistory = new_result_history()
+    let big: Vec<u32> = Vec.filled<u32>(1400000u64, 7u32)
+    result_history_archive(mut rh, "one", 1u64, big.view_of(), .None)
+    result_history_archive(mut rh, "two", 1u64, big.view_of(), .None)
+    result_history_archive(mut rh, "three", 1u64, big.view_of(), .None)
+    assert result_history_lookup(rh, "one", 1u64) is .None
+    assert result_history_lookup(rh, "two", 1u64) is .Some(_)
+    assert result_history_lookup(rh, "three", 1u64) is .Some(_)
+    assert rh.bytes <= HISTORY_CAP_BYTES
+    // a single entry over the cap is never archived
+    let huge: Vec<u32> = Vec.filled<u32>(4000000u64, 1u32)
+    result_history_archive(mut rh, "huge", 1u64, huge.view_of(), .None)
+    assert result_history_lookup(rh, "huge", 1u64) is .None
+}
+
+test "result history fills its slots then evicts the oldest" {
+    let rh: ResultHistory = new_result_history()
+    let one: Vec<u32> = [1u32]
+    let q: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    for i in 0..8u64 {
+        result_history_archive(mut rh, q[i], 1u64, one.view_of(), .None)
+    }
+    // all eight slots hold a distinct query
+    for i in 0..8u64 {
+        assert result_history_lookup(rh, q[i], 1u64) is .Some(_)
+    }
+    // the ninth archive evicts the oldest ("a")
+    result_history_archive(mut rh, "z", 1u64, one.view_of(), .None)
+    assert result_history_lookup(rh, "a", 1u64) is .None
+    assert result_history_lookup(rh, "b", 1u64) is .Some(_)
+    assert result_history_lookup(rh, "z", 1u64) is .Some(_)
+}
+
+test "result history eviction never breaks the slot the list reads" {
+    let rh: ResultHistory = new_result_history()
+    let a: Vec<u32> = [1u32]
+    let b: Vec<u32> = [2u32]
+    result_history_archive(mut rh, "a", 1u64, a.view_of(), .None)
+    result_history_archive(mut rh, "b", 1u64, b.view_of(), .None)
+    // the committed list reads slot 1 ("b")
+    let list: MatchList = MatchList.Cached { idx: 1u32 }
+    // fill the remaining six slots
+    let fillers: Vec<str> = ["c", "d", "e", "f", "g", "h"]
+    for f in fillers.view_of() {
+        result_history_archive(mut rh, f, 1u64, a.view_of(), .None)
+    }
+    // the ninth archive has no free slot: the oldest evictable is slot 0
+    // ("a"), never the kept slot 1 the list still reads
+    result_history_archive(mut rh, "z", 1u64, a.view_of(), .Some(1u64))
+    assert result_history_lookup(rh, "a", 1u64) is .None
+    assert result_history_lookup(rh, "b", 1u64) is .Some(1u64)
+    // and the list still reads its slot, with the entry intact
+    assert matches_len(list, rh) == 1u64
+    assert match_gid(list, rh, 0u64) == 2u64
+}
+
+/// The hit path alone — lookup + serve — for the allocation proof below.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_hit(mut st: State, mut rk: Ranker, n: u64) -> bool {
+    match result_history_lookup(st.rh, st.query, n) {
+        .Some(slot) => {
+            serve_cached(mut st, mut rk, slot, n)
+            true
+        }
+        .None => false
+    }
+}
+
+test "backspace cache hit serves exactly and allocates and copies nothing" {
+    let lines: Lines = lines_of("ab\nzz\naxxb\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 3u64, ranked_valid: true, query_unchanged: false }
+    let st: State = ui_test_state([])
+    // the "a" result was committed and archived earlier (as a generation)
+    let want: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 3u64, false)
+    let ids: Vec<u32> = ids_of(want.view_of())
+    result_history_archive(mut st.rh, "a", 3u64, ids.view_of(), .None)
+    // the user backspaces from "ab" back to "a": the hit answers it with no
+    // heap allocation and no buffer copy
+    st.query = "a"
+    st.dirty = true
+    assert budgeted_hit(mut st, mut rk, 3u64)
+    // the served list is exactly the archived result
+    assert matches_len(st.list, st.rh) == want.len()
+    for i in 0..want.len() {
+        assert match_gid(st.list, st.rh, i) == want[i].gid.to_u64()
+    }
+    // the merge order was dropped (capacity kept), the edit consumed
+    assert rk.ranked.is_empty()
+    assert rk.ranked_valid == false
+    assert st.dirty == false
+    // and ENTER on the cached list still picks the right line
+    let cli: Cli = Cli {}
+    handle_key(mut st, terminal.KEY_ENTER, 0u8, cli)
+    assert !st.running
+    assert st.picks.len() == 1u64
+    assert st.picks[0u64] == match_gid(st.list, st.rh, 0u64)
+}
+
+test "new lines make an archived result a miss, and a cached list re-ranks fully" {
+    let lines: Lines = lines_of("ab\nzz\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 0u64, ranked_valid: true, query_unchanged: false }
+    let st: State = ui_test_state([])
+
+    // type "ab": committed and archived for 2 lines
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let want_ab: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 2u64, false)
+    assert matches_len(st.list, st.rh) == want_ab.len()
+    for i in 0..want_ab.len() {
+        assert match_gid(st.list, st.rh, i) == want_ab[i].gid.to_u64()
+    }
+    assert result_history_lookup(st.rh, "ab", 2u64) is .Some(_)
+
+    // backspace to "a": committed and archived too
+    st.query = "a"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let want_a2: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 2u64, false)
+    assert matches_len(st.list, st.rh) == want_a2.len()
+    assert result_history_lookup(st.rh, "a", 2u64) is .Some(_)
+
+    // retype "ab": an exact archived entry exists — served from the history
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert st.list is .Cached { idx: _ }
+    assert matches_len(st.list, st.rh) == want_ab.len()
+    for i in 0..want_ab.len() {
+        assert match_gid(st.list, st.rh, i) == want_ab[i].gid.to_u64()
+    }
+
+    // new lines arrive: the cached view is stale by line count, and there is
+    // no live merge order — the next refresh re-ranks fully
+    let added: u64 = feed_chunk(mut lines, std.bytes.of_str("cab\n").view_of())
+    assert added == 1u64
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let want_ab3: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 3u64, false)
+    assert st.list is .Ranked { .. }
+    assert matches_len(st.list, st.rh) == want_ab3.len()
+    for i in 0..want_ab3.len() {
+        assert match_gid(st.list, st.rh, i) == want_ab3[i].gid.to_u64()
+    }
+    assert rk.ranked_valid == true
+    // and the refreshed result is archived for the new line count
+    assert result_history_lookup(st.rh, "ab", 3u64) is .Some(_)
+}
+
+test "typing, backspace, retype, ctrl-w and ctrl-u keep exact results" {
+    let lines: Lines = lines_of("alpha\nbeta\nabbot\nab\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 4u64, ranked_valid: true, query_unchanged: false }
+    let st: State = ui_test_state([])
+    let cli: Cli = Cli {}
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+
+    // backspace to "a": a miss first, then archived
+    handle_key(mut st, terminal.KEY_BACKSPACE, 0u8, cli)
+    assert st.query == "a"
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let want_a: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 4u64, false)
+    assert matches_len(st.list, st.rh) == want_a.len()
+    for i in 0..want_a.len() {
+        assert match_gid(st.list, st.rh, i) == want_a[i].gid.to_u64()
+    }
+
+    // retype "ab": the archived entry serves it — one pass, no ranking
+    handle_key(mut st, 'b', 0u8, cli)
+    assert st.query == "ab"
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    let want_ab: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 4u64, false)
+    assert st.list is .Cached { idx: _ }
+    assert matches_len(st.list, st.rh) == want_ab.len()
+    for i in 0..want_ab.len() {
+        assert match_gid(st.list, st.rh, i) == want_ab[i].gid.to_u64()
+    }
+
+    // ctrl-w drops the word back to the empty query: identity, nothing built
+    handle_key(mut st, 'w', terminal.MOD_CTRL, cli)
+    assert st.query == ""
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 4u64
+    assert rk.ranked.is_empty()
+    assert st.list is .Identity { .. }
+
+    // retype "ab" once more, then ctrl-u clears it again
+    st.query = "ab"
+    st.dirty = true
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    handle_key(mut st, 'u', terminal.MOD_CTRL, cli)
+    assert st.query == ""
+    assert refresh_pending(mut st, mut rk, mut m, lines, false)
+    assert matches_len(st.list, st.rh) == 4u64
+    for i in 0..4u64 {
+        assert match_gid(st.list, st.rh, i) == i
+    }
+}
+
+test "startup decisions never fire on partial input" {
+    let cli: Cli = Cli { exit_0: true }
+    // before EOF: no decision, even with zero matches so far
+    assert maybe_startup_exit(false, true, 0u64, 0u64, cli) is .None
+    // after the user edited the query: no decision either
+    assert maybe_startup_exit(true, false, 0u64, 0u64, cli) is .None
+    // at EOF with an untouched query: today's startup_exit decides
+    match maybe_startup_exit(true, true, 0u64, 0u64, cli) {
+        .Some(e) => {
+            assert e.picks.is_empty()
+            assert e.code == 1u8
+        }
+        .None => assert false
+    }
+    assert maybe_startup_exit(true, true, 2u64, 0u64, cli) is .None
+    let s1: Cli = Cli { select_1: true }
+    match maybe_startup_exit(true, true, 1u64, 7u64, s1) {
+        .Some(e) => {
+            assert e.picks.len() == 1u64
+            assert e.picks[0u64] == 7u64
+            assert e.code == 0u8
+        }
+        .None => assert false
+    }
+    assert maybe_startup_exit(false, true, 1u64, 7u64, s1) is .None
+}
+
+test "select-1 pre-ui auto-selects a single match at EOF" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = empty_lines()
+        let cli: Cli = Cli { select_1: true }
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        std.sys.Stdio.Capture.feed(std.bytes.of_str("only\n").view_of())
+        let r: PreUi = select1_stream(mut lines, "", cli, mut m)
+        assert r.eof
+        match r.exit {
+            .Some(e) => {
+                assert e.picks.len() == 1u64
+                assert e.picks[0u64] == 0u64
+                assert e.code == 0u8
+            }
+            .None => assert false
+        }
+        assert lines_count(lines) == 1u64
+    }
+}
+
+test "select-1 pre-ui opens the UI at two matches before EOF" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = empty_lines()
+        let cli: Cli = Cli { select_1: true }
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        std.sys.Stdio.Capture.feed(std.bytes.of_str("one\ntwo\n").view_of())
+        let r: PreUi = select1_stream(mut lines, "", cli, mut m)
+        assert r.exit is .None
+        assert !r.eof
+        assert lines_count(lines) == 2u64
+        // the empty query builds no list at all: the UI commits the identity
+        // count (two lines), and nothing was ranked
+        assert r.ranked.is_empty()
+    }
+}
+
+test "select-1 pre-ui defers to exit-0 at EOF with no match" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = empty_lines()
+        let cli: Cli = Cli { select_1: true, exit_0: true }
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        std.sys.Stdio.Capture.feed(std.bytes.of_str("nope\n").view_of())
+        let r: PreUi = select1_stream(mut lines, "zzz", cli, mut m)
+        assert r.eof
+        match r.exit {
+            .Some(e) => {
+                assert e.picks.is_empty()
+                assert e.code == 1u8
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "select-1 pre-ui with no match and no exit-0 opens the UI" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = empty_lines()
+        let cli: Cli = Cli { select_1: true }
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        std.sys.Stdio.Capture.feed(std.bytes.of_str("a\nb\n").view_of())
+        let r: PreUi = select1_stream(mut lines, "zzz", cli, mut m)
+        assert r.eof
+        assert r.exit is .None
+        assert lines_count(lines) == 2u64
+        assert r.ranked.len() == 0u64
+    }
+}
+
+fn tie_corpus() -> Lines {
+    // same scores and lengths on purpose: every tie is settled by gid only
+    split_lines_bytes(std.bytes.of_str("ab\na-b\naxxb\nab\nzzz\na b\nAB-ab\naab\ncab\nab-ab\nb\nabab\nab\nba\nab\n\nab\n"))
+}
+
+fn assert_same_order(label: str, want: Vec<Scored>, got: RankResult) {
+    assert want.len() == got.ranked.len()
+    assert got.ids.len() == got.ranked.len()
+    for i in 0..want.len() {
+        assert want[i].gid == got.ranked[i].gid
+        assert want[i].score == got.ranked[i].score
+        assert want[i].len == got.ranked[i].len
+        assert got.ids[i] == got.ranked[i].gid
+    }
+}
+
+test "parallel rank equals ranking everything at once for chunk sizes 1, 7, 4096 and larger than input" {
+    provide { std.tasks.PoolTasks } {
+        let lines: Lines = tie_corpus()
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        let queries: Vec<str> = ["ab", "a", "b", "zz", "", "!b", "'ab", "^ab", "b$", "a b", "a\\ b", "AB", "ab-ab"]
+        for chunk_lines in [1u64, 7u64, 4096u64, 1000u64] {
+            for q in queries.view_of() {
+                let want: Vec<Scored> = rank_scored(mut m, q, lines, 0u64, lines_count(lines), false)
+                let got: RankResult = rank_parallel(lines, q, false, .Smart, lines_count(lines), chunk_lines)
+                assert_same_order("chunk=${chunk_lines} query='${q}'", want, got)
+            }
+            // exact mode and a case mode that is not the default
+            let want_exact: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, lines_count(lines), true)
+            let got_exact: RankResult = rank_parallel(lines, "ab", true, .Smart, lines_count(lines), chunk_lines)
+            assert_same_order("exact", want_exact, got_exact)
+            let mi: fuzzy.Matcher = fuzzy.Matcher.new(.Insensitive)
+            let want_ci: Vec<Scored> = rank_scored(mut mi, "AB", lines, 0u64, lines_count(lines), false)
+            let got_ci: RankResult = rank_parallel(lines, "AB", false, .Insensitive, lines_count(lines), chunk_lines)
+            assert_same_order("insensitive", want_ci, got_ci)
+            // a partial prefix of the input (`upto` below the line count)
+            let want_part: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 9u64, false)
+            let got_part: RankResult = rank_parallel(lines, "ab", false, .Smart, 9u64, chunk_lines)
+            assert_same_order("upto=9", want_part, got_part)
+        }
+    }
+}
+
+test "parallel rank keeps input order for an empty query and drops everything on no match" {
+    provide { std.tasks.PoolTasks } {
+        let lines: Lines = tie_corpus()
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        let empty: RankResult = rank_parallel(lines, "", false, .Smart, lines_count(lines), 3u64)
+        assert_same_order("empty", rank_scored(mut m, "", lines, 0u64, lines_count(lines), false), empty)
+        let none: RankResult = rank_parallel(lines, "qqq", false, .Smart, lines_count(lines), 3u64)
+        assert none.ranked.is_empty()
+        assert none.ids.is_empty()
+    }
+}
+
+test "merge places chunk runs by key and chunk order however they arrived" {
+    provide { std.tasks.PoolTasks } {
+        let lines: Lines = tie_corpus()
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+        let whole: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, lines_count(lines), false)
+        // rank three fixed chunks of 5 lines, then hand them over in a
+        // shuffled arrival order (tagged with their chunk index, as the
+        // workers would report them)
+        let c0: Vec<fuzzy.Ranked> = rank_chunk(mut m, "ab", lines, 0u64, 5u64, false)
+        let c1: Vec<fuzzy.Ranked> = rank_chunk(mut m, "ab", lines, 5u64, 5u64, false)
+        let c2: Vec<fuzzy.Ranked> = rank_chunk(mut m, "ab", lines, 10u64, lines_count(lines) - 10u64, false)
+        let arrivals: Vec<(u64, Vec<fuzzy.Ranked>)> = [(2u64, c2), (0u64, c0), (1u64, c1)]
+        let got: RankResult = merge_arrivals(move arrivals, 3u64, lines, 5u64)
+        assert_same_order("shuffled", whole, got)
+    }
+}
+
+fn subset_table(pairs: [(str, str, bool)], exact: bool) needs { std.sys.Stdio } {
+    for p in pairs {
+        let got: bool = guarantees_subset(p.0, p.1, exact)
+        if got != p.2 {
+            std.sys.Stdio.eprintln("guarantees_subset('$${p.0}', '$${p.1}', exact=$${exact}) = $${got}, want $${p.2}")
+        }
+        assert got == p.2
+    }
+}
+
+test "survivor guarantee: appended characters and added terms for every query form" {
+    provide { std.sys.Stdio.Capture } {
+    // (cached query, new query, is every match of the new query a match of the cached one)
+    let plain: [(str, str, bool)] = [
+        ("", "ab", true),
+        ("ab", "", false),
+        ("ab", "abc", true),
+        ("abc", "ab", false),
+        // trailing and separating whitespace, added terms
+        ("ab", "ab ", true),
+        ("ab ", "ab c", true),
+        ("ab", "ab c", true),
+        ("ab", "ab !c", true),
+        ("ab", "ab ^c", true),
+        ("ab", "ab c!", true),
+        ("ab", "ab!", true),
+        ("ab cd", "ab cde", true),
+        ("ab cd", "ab", false),
+        ("ab cd", "ab cd ef", true),
+        // negation: a longer negated term matches more lines, never fewer
+        ("!ab", "!abc", false),
+        ("!abc", "!ab", true),
+        ("ab !c", "ab !cd", false),
+        ("ab !cd", "ab !c", true),
+        ("ab !c", "ab !c d", true),
+        ("!ab", "!ab c", true),
+        ("ab", "ab !cd", true),
+        ("!'ab", "!'abc", false),
+        ("!^ab", "!^abc", false),
+        // prefix, whole, suffix
+        ("^ab", "^abc", true),
+        ("^abc", "^ab", false),
+        ("^ab", "^ab$$", true),
+        ("^ab$$", "^ab$$", true),
+        ("^ab$$", "^ab$$c", false),
+        ("^ab$$", "^abc$$", false),
+        // `abc$$` lines need not end with `ab`
+        ("ab$$", "abc$$", false),
+        ("abc$$", "ab$$", false),
+        ("ab$$", "ab$$c", false),
+        ("ab", "ab$$", true),
+        ("ab$$", "ab", false),
+        // exact quote and boundary
+        ("'ab", "'abc", true),
+        ("'ab", "'ab'", true),
+        ("'ab'", "'ab'", true),
+        ("'ab'", "'abc'", false),
+        ("'ab'", "'ab'c", false),
+        ("ab", "'ab", true),
+        ("'ab", "ab", false),
+        ("ab", "'ab'", true),
+        // escaped space: a trailing backslash is literal until a space follows it
+        ("ab\\", "ab\\ ", false),
+        ("ab\\ ", "ab\\ c", true),
+        ("ab", "ab\\ x", true),
+        ("ab\\ x", "ab\\ ", false),
+        ("ab$$", "ab\\ $$", true),
+        ("ab\\ $$", "ab\\ x$$", false),
+        ("ab\\ $$", "ab\\ $$", true),
+        // trailing whitespace inside a suffix term: the matcher trims the
+        // line's end unless the needle itself ends with whitespace
+        ("ab\\ $$", "ab\\ \\ $$", true),
+        ("ab\\ x $$", "ab\\ $$", false),
+        ("ab$$", "ab\\ x$$", false),
+        ("ab\\ x$$", "ab$$", false),
+        ("bc$$", "abc$$", true),
+        ("abc$$", "bc$$", false),
+        ("'bc", "'abc", false),
+        ("ab$$", "ab\\ \\ $$", true),
+        ("^ab\\ ", "^ab\\ c", true),
+        ("^\\ ab", "^\\ abc", true),
+        ("^\\ ab", "^ab", false),
+        ("^ab$$ ", "^ab$$", true),
+        ("ab$$ ", "ab$$", true),
+        // smart case: the implying term carries the implied one's text, so it
+        // is never folded more loosely than the implied term
+        ("AB", "ABC", true),
+        ("aB", "aBc", true),
+        ("ab", "abC", true),
+        ("ab", "aBc", false),
+        ("ab", "AB", false),
+        // negation flags must agree
+        ("ab", "!ab", false),
+        ("'ab", "!ab", false),
+        ("!ab", "ab !ab", true),
+        ("ab !c", "ab !c !d", true),
+        // the parser decides: `$$` strips one `$` and anchors the rest, so
+        // `$$` is the suffix `$$` and `$$$$` the suffix `$$`
+        ("$$", "$$$$", true),
+        ("$$$$", "$$", false),
+        // marker-only queries match everything, so they base anything
+        ("!", "!a", true),
+        ("^", "a", true),
+        ("'", "a", true),
+        ("!", "", true),
+        ("a", "!", false),
+    ]
+    subset_table(plain, false)
+    let exact_mode: [(str, str, bool)] = [
+        ("ab", "abc", true),
+        ("abc", "ab", false),
+        ("ab", "'ab", false),
+        ("'ab", "ab", true),
+        ("'ab", "'abc", true),
+        ("ab", "ab c", true),
+        ("ab cd", "ab", false),
+        ("!ab", "!abc", false),
+        ("'ab", "'ab'", true),
+        ("'ab'", "'abc'", false),
+        ("^ab", "^abc", true),
+        ("ab$$", "abc$$", false),
+        ("bc$$", "abc$$", true),
+    ]
+    subset_table(exact_mode, true)
+    }
+}
+
+/// A small deterministic generator for lines and queries.
+@derive(Copy)
+struct Lcg {
+    pub state: u64
+}
+
+@overflow(wrap)
+fn lcg_next(mut r: Lcg) -> u64 {
+    r.state = r.state * 6364136223846793005u64 + 1442695040888963407u64
+    (r.state >> 33u64) & 0xFFFFFFFFu64
+}
+
+fn gen_line(mut r: Lcg) -> str {
+    let letters: str = "abcdefgh"
+    let words: u64 = 1u64 + lcg_next(mut r) % 3u64
+    let out: str = ""
+    let w: u64 = 0u64
+    while w < words {
+        if w > 0u64 {
+            out.push(" ")
+        }
+        let len: u64 = 1u64 + lcg_next(mut r) % 5u64
+        let i: u64 = 0u64
+        while i < len {
+            let c: u64 = lcg_next(mut r) % 10u64
+            if c == 8u64 {
+                out.push("'")
+            } else if c == 9u64 {
+                out.push("$$")
+            } else {
+                out.push(letters[c..c + 1u64])
+            }
+            i += 1u64
+        }
+        w += 1u64
+    }
+    if lcg_next(mut r) % 9u64 == 0u64 {
+        out.push(" \\x")
+    }
+    out
+}
+
+/// Appends one generated line to `lines` the way the stdin pump does.
+fn feed_line(mut lines: Lines, mut r: Lcg) {
+    let l: str = gen_line(mut r)
+    l.push("\n")
+    let _ : u64 = feed_chunk(mut lines, std.bytes.of_str(l))
+}
+
+/// Edits `q` the way the keyboard does; returns the new query.
+fn gen_edit(mut r: Lcg, q: str, pick: u64) -> str {
+    let roll: u64 = pick % 100u64
+    if q.len() > 0u64 && roll < 25u64 {
+        return drop_last_char(q)
+    }
+    if q.len() > 0u64 && roll < 35u64 {
+        return drop_last_word(q)
+    }
+    if roll < 40u64 {
+        return ""
+    }
+    let alphabet: str = "abcdefghABCDEFGH !'^$$\\"
+    let k: u64 = lcg_next(mut r) % 100u64
+    let c: u64 = if k < 70u64 { lcg_next(mut r) % 8u64 } else if k < 80u64 { 8u64 + lcg_next(mut r) % 8u64 } else { 16u64 + lcg_next(mut r) % 6u64 }
+    let out: str = q.clone()
+    out.push(alphabet[c..c + 1u64])
+    out
+}
+
+/// Every cache entry must be the complete match set of a full chunk for its
+/// query, within the per-chunk bounds; nothing may be stored for a partial chunk.
+priv fn check_cache(cache: std.sync.Mutex<SurvivorCache>, lines: Lines, chunk_lines: u64, exact: bool, case_mode: fuzzy.CaseMode, ranked_since_feed: bool) needs { std.sys.Stdio } {
+    let full_chunks: u64 = lines_count(lines) / chunk_lines
+    let cap: u64 = cache_cap(chunk_lines)
+    let bytes: u64 = cache_bytes(cache)
+    let bad: u64 = cache.with { mut c: SurvivorCache =>
+        let errors: u64 = 0u64
+        // one slot per full chunk, never one for the partial last chunk (a
+        // rank syncs the slots; lines fed since then have no slot yet)
+        if c.chunks.len() > full_chunks || (ranked_since_feed && c.chunks.len() != full_chunks) {
+            std.sys.Stdio.eprintln("cache has $${c.chunks.len()} chunk slots for $${full_chunks} full chunks")
+            errors += 1u64
+        }
+        if c.ring > CACHE_ENTRIES {
+            std.sys.Stdio.eprintln("ring $${c.ring}")
+            errors += 1u64
+        }
+        for ci in 0..c.chunks.len() {
+            let cc: ChunkCache = c.chunks[ci]
+            if cc.entries.len() > CACHE_ENTRIES || cc.entries.len() > c.ring {
+                std.sys.Stdio.eprintln("chunk $${ci} holds $${cc.entries.len()} entries (ring $${c.ring})")
+                errors += 1u64
+            }
+            for e in cc.entries.view_of() {
+                if e.survivors.len() > cap {
+                    std.sys.Stdio.eprintln("chunk $${ci} entry '$${e.query}' holds $${e.survivors.len()} survivors")
+                    errors += 1u64
+                }
+                let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+                let run: Vec<fuzzy.Ranked> = rank_chunk(mut m, e.query, lines, ci * chunk_lines, chunk_lines, exact)
+                let want: Vec<u32> = []
+                for r in run.view_of() {
+                    want.push(r.index.to_u32())
+                }
+                want.sort()
+                if want.len() != e.survivors.len() {
+                    std.sys.Stdio.eprintln("chunk $${ci} entry '$${e.query}' has $${e.survivors.len()} survivors, a full rank finds $${want.len()}")
+                    errors += 1u64
+                } else {
+                    for k in 0..want.len() {
+                        if want[k] != e.survivors[k] {
+                            std.sys.Stdio.eprintln("chunk $${ci} entry '$${e.query}' survivor $${k} differs")
+                            errors += 1u64
+                        }
+                    }
+                }
+            }
+        }
+        errors
+    }
+    // the diagnostics are on stderr; the distinct lines say which check failed
+    assert bad != 1u64
+    assert bad != 2u64
+    assert bad != 3u64
+    assert bad == 0u64
+    assert bytes <= CACHE_MAX_BYTES
+}
+
+/// A whole-input ranking through the survivor cache (chunk runs merged like
+/// the UI merges them), with `base` naming the remembered query to serve from.
+priv fn rank_cached(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, base: str, cache: std.sync.Mutex<SurvivorCache>) -> RankResult needs { std.tasks.Tasks } {
+    let n: u64 = lines_count(lines)
+    let end: u64 = if upto < n { upto } else { n }
+    let runs: Vec<ChunkRun> = rank_chunks_cached(lines, query, exact, case_mode, end, chunk_lines, chunk_count(end, chunk_lines), base, cache)
+    merge_runs(move runs, lines, chunk_lines)
+}
+
+/// One cached ranking plus the uncached reference, compared item by item.
+fn assert_cached_equals_full(lines: Lines, q: str, exact: bool, case_mode: fuzzy.CaseMode, chunk_lines: u64, base: str, cache: std.sync.Mutex<SurvivorCache>) needs { std.tasks.Tasks, std.sys.Stdio } {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+    let want: Vec<Scored> = rank_scored(mut m, q, lines, 0u64, lines_count(lines), exact)
+    let got: RankResult = rank_cached(lines, q, exact, case_mode, lines_count(lines), chunk_lines, base, cache)
+    assert got.ranked.len() == want.len()
+    assert got.ids.len() == want.len()
+    for i in 0..want.len() {
+        if want[i].gid != got.ranked[i].gid || want[i].score != got.ranked[i].score || want[i].len != got.ranked[i].len || got.ids[i] != want[i].gid {
+            std.sys.Stdio.eprintln("query '$${q}' (base '$${base}') item $${i}: full $${want[i].gid}/$${want[i].score}, cached $${got.ranked[i].gid}/$${got.ranked[i].score}")
+            assert false
+        }
+    }
+}
+
+test "cached rank equals the full rank over random edit sequences with lines still arriving" {
+    provide { std.tasks.PoolTasks, std.sys.Stdio.Full } {
+        let served_before: u64 = 0u64
+        for chunk_lines in [1u64, 7u64, 64u64, 4096u64] {
+            for case_mode in [fuzzy.CaseMode.Smart, .Sensitive, .Insensitive] {
+                for exact in [false, true] {
+                    let seed: u64 = 20260101u64 + chunk_lines * 7u64
+                    let mut_r: Lcg = Lcg { state: seed }
+                    let lines: Lines = empty_lines()
+                    // start with 150 lines; more arrive while typing
+                    let i: u64 = 0u64
+                    while i < 150u64 {
+                        feed_line(mut lines, mut mut_r)
+                        i += 1u64
+                    }
+                    let cache: std.sync.Mutex<SurvivorCache> = std.sync.Mutex.new(new_cache(case_mode, exact))
+                    let history: Vec<(str, u64)> = []
+                    let q: str = ""
+                    let step: u64 = 0u64
+                    while step < 40u64 {
+                        // edit like the keyboard does
+                        q = gen_edit(mut mut_r, q, lcg_next(mut mut_r))
+                        // lines keep arriving: the chunk count grows, and the
+                        // last chunk stays partial until the next multiple
+                        if step % 3u64 == 0u64 {
+                            let more: u64 = 1u64 + lcg_next(mut mut_r) % 40u64
+                            let k: u64 = 0u64
+                            while k < more {
+                                feed_line(mut lines, mut mut_r)
+                                k += 1u64
+                            }
+                        }
+                        let base: str = pick_base(history.view_of(), q, exact)
+                        if !q.is_empty() {
+                            assert_cached_equals_full(lines, q, exact, case_mode, chunk_lines, base, cache)
+                            // the UI records the committed query and its match count
+                            let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+                            let count: u64 = rank_scored(mut m, q, lines, 0u64, lines_count(lines), exact).len()
+                            history_push(mut history, q, count)
+                        }
+                        check_cache(cache, lines, chunk_lines, exact, case_mode, !q.is_empty())
+                        step += 1u64
+                    }
+                    served_before += cache.with { mut c: SurvivorCache => c.served }
+                    let _ : SurvivorCache = std.sync.Mutex.into_inner(move cache)
+                }
+            }
+        }
+        // the survivor path was really taken, not always fallen back from
+        assert served_before > 100u64
+    }
+}
+
+test "a cancelled generation leaves only complete cache entries" {
+    provide { std.tasks.PoolTasks, std.sys.Stdio.Full } {
+        let mut_r: Lcg = Lcg { state: 99u64 }
+        let lines: Lines = empty_lines()
+        let i: u64 = 0u64
+        while i < 30000u64 {
+            feed_line(mut lines, mut mut_r)
+            i += 1u64
+        }
+        let cache: std.sync.Mutex<SurvivorCache> = std.sync.Mutex.new(new_cache(.Smart, false))
+        let n: u64 = lines_count(lines)
+        let chunks: u64 = chunk_count(n, 64u64)
+        // rank "a" so selective entries exist, then cancel a broader generation early
+        let _ : RankResult = rank_cached(lines, "abc", false, .Smart, n, 64u64, "", cache)
+        let stored: u64 = cache.with { mut c: SurvivorCache => c.stored }
+        assert stored > 0u64
+        scope {
+            let tok = std.tasks.scope_token()
+            let t = fork { rank_chunks_cached(lines, "abcd", false, .Smart, n, 64u64, chunks, "abc", cache) }
+            // let the workers get going, then cancel mid-generation
+            let until: u64 = std.perf.now_ns() + 1000000u64
+            while std.perf.now_ns() < until {}
+            tok.cancel()
+            let _ : std.Result<Vec<ChunkRun>, std.tasks.NoError> = std.tasks.Task.join(move t)
+        }
+        check_cache(cache, lines, 64u64, false, .Smart, true)
+        let _ : SurvivorCache = std.sync.Mutex.into_inner(move cache)
+    }
+}
+
+test "cache memory stays within its bound" {
+    provide { std.tasks.PoolTasks, std.sys.Stdio.Full } {
+        let mut_r: Lcg = Lcg { state: 5u64 }
+        let lines: Lines = empty_lines()
+        let i: u64 = 0u64
+        while i < 10000u64 {
+            feed_line(mut lines, mut mut_r)
+            i += 1u64
+        }
+        let cache: std.sync.Mutex<SurvivorCache> = std.sync.Mutex.new(new_cache(.Smart, false))
+        let n: u64 = lines_count(lines)
+        let queries: Vec<str> = ["a", "ab", "abc", "abcd", "abcde", "b", "bc", "bcd", "bcde", "c", "cd", "cde", "d", "de", "def", "e", "ef", "f", "g", "h"]
+        for q in queries.view_of() {
+            let _ : RankResult = rank_cached(lines, q, false, .Smart, n, 64u64, "", cache)
+        }
+        let bytes: u64 = cache_bytes(cache)
+        let full_chunks: u64 = n / 64u64
+        let bound: u64 = full_chunks * CACHE_ENTRIES * (cache_cap(64u64) * 4u64 + 64u64)
+        assert bytes <= bound
+        // the ring really is bounded: far more than CACHE_ENTRIES selective queries were ranked
+        assert queries.len() > CACHE_ENTRIES
+        check_cache(cache, lines, 64u64, false, .Smart, true)
+        let _ : SurvivorCache = std.sync.Mutex.into_inner(move cache)
+    }
+}
+
+
+// ── byte-engine differential parity: the engine vs `fuzzy.Matcher.rank_lines` ──
+// The engine scores through its own byte path (`score_line` per line, the
+// fused `scan_slab` for a single ASCII fuzzy term over a clean slab) and
+// orders with `sort_rows`. These tests pin that whole pipeline to
+// `rank_lines`, the phase 1-3 reference, item by item.
+
+/// Joins `lines` and feeds them through the real splitter, so the byte
+/// engine sees exactly the same text `rank_lines` scores.
+fn lines_for_parity(lines: [str]) -> Lines {
+    let joined: Vec<u8> = []
+    for l in lines {
+        joined.push_str(l)
+        joined.push_str("\n")
+    }
+    split_lines_bytes(move joined)
+}
+
+fn assert_engine_parity(query: str, lines: [str], case: fuzzy.CaseMode, qmode: fuzzy.QueryMode) needs { std.sys.Stdio } {
+    let mt: fuzzy.Matcher = fuzzy.Matcher.new(case)
+    let truth: Vec<fuzzy.Ranked> = mt.rank_lines(query, lines, 0u64, qmode)
+    let ls: Lines = lines_for_parity(lines)
+    let mb: fuzzy.Matcher = fuzzy.Matcher.new(case)
+    let mine: Vec<fuzzy.Ranked> = rank_chunk(mut mb, query, ls, 0u64, lines.len, qmode is fuzzy.QueryMode.Exact)
+    if truth.len() != mine.len() {
+        let case_name: str = if case is .Smart { "smart" } else if case is .Sensitive { "sens" } else { "ins" }
+        let mode_name: str = if qmode is .Exact { "exact" } else { "fuzzy" }
+        std.sys.Stdio.eprintln("query '${query}' case ${case_name} qmode ${mode_name}: rank_lines ${truth.len()} items, byte engine ${mine.len()}")
+        assert false
+    }
+    let i: u64 = 0u64
+    while i < truth.len() {
+        if truth[i].index != mine[i].index || truth[i].score != mine[i].score {
+            std.sys.Stdio.eprintln("query '${query}': item ${i}: rank_lines ${truth[i].index}/${truth[i].score}, byte engine ${mine[i].index}/${mine[i].score}")
+            assert false
+        }
+        i += 1u64
+    }
+}
+
+test "byte engine equals rank_lines over every query form" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Vec<str> = [
+            "", "a", "ab", "a b", "AB", "Ab", "aB", "ab cd", "ab-ab", "a  b", "café", "CAFÉ",
+            "cafe", "ſ", "ſ s", "K", "k K", "hello world", "Hello World", "HELLO", "  leading",
+            "trailing  ", "  both  ", "alpha beta gamma", "x", "xy", "abcabc", "0123456789",
+            "ünïcödé", "日本語のテキスト", "a$$b", "'quoted'", "don't", "tab\tsep", "word word",
+            "wordword", "endswithx", "startsx end", "The quick brown fox jumps over the lazy dog 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "ß SS", "İstanbul", "ﬁle ﬀ", "ABc dEF", "  ", "\t", "ab cd ef", "ab cd !ef"
+        ]
+        let queries: Vec<str> = [
+            "a", "ab", "A", "AB", "ab cd", "'ab", "'ab'", "'ab'c", "^ab", "ab$", "^ab$", "^ab c$",
+            "!ab", "!'ab", "!^ab", "!ab$", "ab !c", "!a b", "ab\\ c", "ab\\", "ab$$", "abc$$ !x",
+            "café", "CAFÉ", "cafe", "ſ", "K", "k K", "本語", "日本", "'日本'", "αβ", "the", "The",
+            "THE", "the quick", "the !quick", "'the'", "^the", "zzz", "", " ", "!", "^", "'",
+            "ab cde", "!!ab", "a\\ b", "ab'cd", "^ab$", "ﬁ", "ABc", "dEF", "the quick brown !fox"
+        ]
+        for case_mode in [fuzzy.CaseMode.Smart, .Sensitive, .Insensitive] {
+            for qmode in [fuzzy.QueryMode.Fuzzy, .Exact] {
+                for q in queries.view_of() {
+                    assert_engine_parity(q, lines.view_of(), case_mode, qmode)
+                }
+            }
+        }
+    }
+}
+
+// randomized differential: lines and queries from a seeded generator
+@derive(Copy)
+struct Lcg2 { state: u64 }
+
+@overflow(wrap)
+fn lcg2(mut r: Lcg2) -> u64 {
+    r.state = r.state * 6364136223846793005u64 + 1442695040888963407u64
+    (r.state >> 33u64) & 0xFFFFFFFFu64
+}
+
+fn gen_line2(mut r: Lcg2) -> str {
+    let alphabet: [str; 18] = ["a", "b", " ", "c", "A", "B", "'", "!", "^", "$", "é", "ſ", " ", "K", "ﬁ", "日", "x", "0"]
+    let words: u64 = 1u64 + lcg2(mut r) % 3u64
+    let out: str = ""
+    let w: u64 = 0u64
+    while w < words {
+        if w > 0u64 {
+            out.push(" ")
+        }
+        let len: u64 = lcg2(mut r) % 7u64
+        let i: u64 = 0u64
+        while i < len {
+            let c: u64 = lcg2(mut r) % 18u64
+            out.push(alphabet[c])
+            i += 1u64
+        }
+        w += 1u64
+    }
+    if lcg2(mut r) % 7u64 == 0u64 {
+        out.push(" ")
+    }
+    out
+}
+
+fn gen_query2(mut r: Lcg2) -> str {
+    let alphabet: [str; 15] = ["a", "b", " ", "c", "A", "B", "'", "!", "^", "$", "é", "ſ", "K", "\\", "e"]
+    let terms: u64 = 1u64 + lcg2(mut r) % 2u64
+    let out: str = ""
+    let t: u64 = 0u64
+    while t < terms {
+        if t > 0u64 {
+            out.push(" ")
+        }
+        if lcg2(mut r) % 4u64 == 0u64 {
+            out.push("!")
+        }
+        if lcg2(mut r) % 6u64 == 0u64 {
+            out.push("'")
+        }
+        if lcg2(mut r) % 6u64 == 0u64 {
+            out.push("^")
+        }
+        let len: u64 = 1u64 + lcg2(mut r) % 4u64
+        let i: u64 = 0u64
+        while i < len {
+            let c: u64 = lcg2(mut r) % 15u64
+            out.push(alphabet[c])
+            i += 1u64
+        }
+        if lcg2(mut r) % 6u64 == 0u64 {
+            out.push("$$")
+        }
+        if lcg2(mut r) % 9u64 == 0u64 {
+            out.push("'")
+        }
+        t += 1u64
+    }
+    out
+}
+
+test "byte engine equals rank_lines over random lines and queries" {
+    provide { std.sys.Stdio.Capture } {
+        let r: Lcg2 = Lcg2 { state: 20270101u64 }
+        let i: u64 = 0u64
+        while i < 300u64 {
+            let n: u64 = 20u64 + lcg2(mut r) % 200u64
+            let lines: Vec<str> = []
+            let k: u64 = 0u64
+            while k < n {
+                lines.push(gen_line2(mut r))
+                k += 1u64
+            }
+            let q: str = gen_query2(mut r)
+            for case_mode in [fuzzy.CaseMode.Smart, .Sensitive, .Insensitive] {
+                for qmode in [fuzzy.QueryMode.Fuzzy, .Exact] {
+                    assert_engine_parity(q, lines.view_of(), case_mode, qmode)
+                }
+            }
+            i += 1u64
+        }
+    }
+}
+
+// The fused SIMD record scanner: `scan_ascii_records` itself, then the whole
+// slab path (`rank_rows` routes a single ASCII fuzzy term over a clean slab
+// to `scan_slab`), both against `rank_lines`.
+test "fused scanner scores equal rank_lines for single fuzzy terms" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Vec<str> = [
+            "mike ochre lima 000000", "echo alpha kilo 000001", "papa mike sierra 000002",
+            "whiskey lima cobalt 000004", "lima echo lima 000005", "zzz", "", "lima", "ab"
+        ]
+        let blob: Vec<u8> = []
+        for l in lines.view_of() {
+            blob.push_str(l)
+            blob.push_str("\n")
+        }
+        for case_mode in [fuzzy.CaseMode.Smart, .Sensitive, .Insensitive] {
+            for q in ["l", "le", "lima", "lima echo", "zzz", "aeio", "mL", "0"] {
+                // only single-term queries make sense for the fused scanner
+                let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(q, .Fuzzy)
+                if terms.len() != 1u64 || terms[0u64].negate || !(terms[0u64].kind is fuzzy.TermKind.Fuzzy) {
+                    continue
+                }
+                let mt: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+                let truth: Vec<fuzzy.Ranked> = mt.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+                let needle: [u8] = terms[0u64].text
+                let fold: fuzzy.CaseFold = fuzzy.fold_of(case_mode, needle)
+
+                // the scanner directly, over the whole blob
+                let ms: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+                let hits: Vec<fuzzy.ScanHit> = []
+                let _ : u64 = ms.scan_ascii_records(needle, blob.view_of(), 0u64, blob.len(), '\n', fold, .Score, 0u8, 0u8, 0u64, mut hits)
+                let rows: Vec<Row> = []
+                let idx: u64 = 0u64
+                let off: u64 = 0u64
+                while idx < lines.len() {
+                    let start: u64 = off
+                    off += lines[idx].len() + 1u64
+                    let h: u64 = 0u64
+                    while h < hits.len() {
+                        if hits[h].start == start {
+                            rows.push(Row { index: idx.to_u32(), score: score_i32(hits[h].score), len: lines[idx].len().to_u32() })
+                        }
+                        h += 1u64
+                    }
+                    idx += 1u64
+                }
+                sort_rows(mut rows)
+                if rows.len() != truth.len() {
+                    std.sys.Stdio.eprintln("scan '${q}': rank_lines ${truth.len()} matches, scanner ${rows.len()}")
+                    assert false
+                }
+                let t: u64 = 0u64
+                while t < truth.len() {
+                    if rows[t].index.to_u64() != truth[t].index || rows[t].score.to_i64() != truth[t].score {
+                        std.sys.Stdio.eprintln("scan '${q}': item ${t} line ${rows[t].index}: scanner ${rows[t].score}, rank_lines ${truth[t].score} (truth line ${truth[t].index})")
+                        assert false
+                    }
+                    t += 1u64
+                }
+
+                // and the slab path: rank_rows must have taken scan_slab here
+                let ls: Lines = lines_for_parity(lines.view_of())
+                assert !ls.chunks[0u64].has_non_ascii
+                assert !ls.chunks[0u64].has_cr
+                assert needle_pure_ascii(needle)
+                let mr: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+                let slab_rows: Vec<Row> = rank_rows(mut mr, case_mode, terms.view_of(), ls, 0u64, lines_count(ls))
+                sort_rows(mut slab_rows)
+                if slab_rows.len() != truth.len() {
+                    std.sys.Stdio.eprintln("slab '${q}': rank_lines ${truth.len()} matches, slab path ${slab_rows.len()}")
+                    assert false
+                }
+                let s: u64 = 0u64
+                while s < truth.len() {
+                    if slab_rows[s].index.to_u64() != truth[s].index || slab_rows[s].score.to_i64() != truth[s].score {
+                        std.sys.Stdio.eprintln("slab '${q}': item ${s} line ${slab_rows[s].index}: slab ${slab_rows[s].score}, rank_lines ${truth[s].score} (truth line ${truth[s].index})")
+                        assert false
+                    }
+                    s += 1u64
+                }
+            }
+        }
+    }
+}
+
+// One big feed crosses slab boundaries: a stdin read is much larger than a
+// slab, so `feed_chunk` must seal exactly SLAB_LINES lines per slab and keep
+// the rest (and the open tail) in staging, shifted but intact. The lines'
+// geometry, contents, original bytes and ranking must all match a plain
+// split of the same bytes, and ranking the still-open slabs must equal
+// ranking them after EOF.
+test "one feed crossing slab boundaries keeps every slab exact" {
+    // 9999 lines: two full 4096-line slabs, then a 1807-line open slab with a
+    // partial line pending; some lines are CRLF and one is malformed UTF-8
+    let v: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < 9999u64 {
+        if i == 4095u64 || i == 8191u64 {
+            v.push_str("cross ${i}\r\n")
+        } else if i == 5000u64 {
+            v.push_str("bad")
+            v.push(0xffu8)
+            v.push_str("${i}\n")
+        } else {
+            v.push_str("line ${i} mike echo lima\n")
+        }
+        i += 1u64
+    }
+    v.push_str("tail still open")
+    let whole: Lines = split_lines_bytes(v.clone())
+
+    let got: Lines = empty_lines()
+    let added: u64 = feed_chunk(mut got, v.view_of())
+    assert added == 9999u64
+    assert lines_count(got) == 9999u64
+    assert got.chunks.len() == 2u64
+    assert got.chunks[0u64].offsets.len() == 4097u64
+    assert got.chunks[1u64].offsets.len() == 4097u64
+    assert got.staging_offsets.len() == 1807u64
+    // slab flags computed from each chunk's own bytes
+    assert !got.chunks[0u64].has_non_ascii
+    assert !got.chunks[1u64].has_non_ascii
+    assert !got.chunks[0u64].has_cr
+    assert !got.chunks[1u64].has_cr
+    assert !got.overrides.contains(4095u32)
+    assert !got.overrides.contains(8191u32)
+    assert got.overrides.contains(5000u32)
+
+    // every sealed line resolves the same as a plain split (which also
+    // seals the open tail as its last line)
+    let n: u64 = lines_count(got)
+    assert n == lines_count(whole) - 1u64
+    let gid: u64 = 0u64
+    while gid < n {
+        let shadow: view str = line_view(whole, gid)
+        assert std.bytes.cmp(line_shadow_bytes(got, gid), shadow) is .Equal
+        assert line_len(got, gid) == line_len(whole, gid)
+        assert std.bytes.cmp(line_bytes(got, gid), line_bytes(whole, gid)) is .Equal
+        gid += 1u64
+    }
+    // the CRLF lines straddling the boundaries lost exactly one '\r'
+    assert line_view(got, 4095u64) == "cross 4095"
+    assert line_view(got, 8191u64) == "cross 8191"
+    assert line_len(got, 4095u64) == 10u64
+
+    // ranking the open slabs equals ranking the sealed input
+    let m1: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let m2: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let live: Vec<Scored> = rank_scored(mut m1, "lima", got, 0u64, n, false)
+    let sealed: Vec<Scored> = rank_scored(mut m2, "lima", whole, 0u64, n, false)
+    assert live.len() == sealed.len()
+    let k: u64 = 0u64
+    while k < sealed.len() {
+        assert live[k].gid == sealed[k].gid
+        assert live[k].score == sealed[k].score
+        assert live[k].len == sealed[k].len
+        k += 1u64
+    }
+
+    // the open tail completes across the boundary of a later feed
+    let more: u64 = feed_chunk(mut got, std.bytes.of_str(" now done\nafter\n").view_of())
+    assert more == 2u64
+    let fin: u64 = feed_eof(mut got)
+    assert fin == 0u64
+    assert lines_count(got) == 10001u64
+    assert got.chunks.len() == 3u64
+    assert got.staging_offsets.len() == 0u64
+    assert line_view(got, 9999u64) == "tail still open now done"
+    assert line_view(got, 10000u64) == "after"
+}

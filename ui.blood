@@ -1,0 +1,1116 @@
+namespace bzf
+
+/// What the interactive picker decided: chosen input line indices (empty = none) and the exit code.
+pub struct Exit {
+    pub picks: Vec<u64>
+    pub code: u8
+}
+
+/// Everything the picker loop mutates.
+struct State {
+    pub query: str
+    /// The committed result list (step 1C): the identity count while the
+    /// query is empty — no list at all — and the ranked gids once it is not.
+    pub list: MatchList
+    /// The archived results the list's `Cached` views read (step 2).
+    pub rh: ResultHistory
+    pub pos: u64
+    pub top: u64
+    pub list_rows: u64
+    pub marked: std.Set<u64>
+    pub mark_order: Vec<u64>
+    pub picks: Vec<u64>
+    pub code: u8
+    pub running: bool
+    pub dirty: bool
+    pub held: Vec<(u32, u8)>
+}
+
+/// Startup auto-exit decision for --exit-0 and --select-1, before opening a
+/// terminal, from the match count alone (and the single match's gid): with an
+/// empty query every line matches, so the decision is the line count and no
+/// list is ever built.
+fn startup_exit(n: u64, first: u64, cli: Cli) -> Option<Exit> {
+    if cli.exit_0 && n == 0u64 {
+        return .Some(Exit { picks: [], code: 1u8 })
+    }
+    if cli.select_1 && n == 1u64 {
+        let one: Vec<u64> = []
+        one.push(first)
+        return .Some(Exit { picks: one, code: 0u8 })
+    }
+    .None
+}
+
+/// How many matches the committed list holds — the identity count, the
+/// ranked ids, or the cached entry's ids.
+fn cur_len(st: State) -> u64 {
+    if st.list is .Identity { count: c } {
+        c.to_u64()
+    } else if st.list is .Ranked { ids: v } {
+        v.len()
+    } else if st.list is .Cached { idx: k } {
+        if st.rh.slots[k.to_u64()] is .Some(e) {
+            e.ids.len()
+        } else {
+            0u64
+        }
+    } else {
+        0u64
+    }
+}
+
+/// The gid of match `i` of the committed list — line `i` for the identity.
+fn cur_gid(st: State, i: u64) -> u64 {
+    if st.list is .Ranked { ids: v } {
+        v[i].to_u64()
+    } else if st.list is .Cached { idx: k } {
+        if st.rh.slots[k.to_u64()] is .Some(e) {
+            e.ids[i].to_u64()
+        } else {
+            0u64
+        }
+    } else {
+        i
+    }
+}
+
+/// The slot the committed list still reads, if any (never evicted while the
+/// list points at it).
+fn active_slot(st: State) -> Option<u64> {
+    if st.list is .Cached { idx: k } {
+        .Some(k.to_u64())
+    } else {
+        .None
+    }
+}
+
+/// Constrains cursor and scroll position before drawing the candidate list.
+fn constrain(mut st: State) {
+    let n: u64 = cur_len(st)
+    if n == 0u64 {
+        st.pos = 0u64
+        st.top = 0u64
+        return
+    }
+    if st.pos >= n {
+        st.pos = n - 1u64
+    }
+    let page: u64 = if st.list_rows > 0u64 { st.list_rows } else { 1u64 }
+    let max_top: u64 = if n > page { n - page } else { 0u64 }
+    if st.top > max_top {
+        st.top = max_top
+    }
+    if st.top > st.pos {
+        st.top = st.pos
+    }
+    if st.pos >= st.top + page {
+        st.top = st.pos + 1u64 - page
+    }
+}
+
+/// Streaming rank state: the full order as `Scored` records (`rank_lines`
+/// order — empty while the query is empty: the identity builds nothing),
+/// the reusable fresh-chunk scratch of an incremental merge, how many lines
+/// the order covers, whether `ranked` is the live merge order (a cached hit
+/// leaves it empty — a later streaming refresh must re-rank, not merge),
+/// and whether the query is still the startup query.
+struct Ranker {
+    pub ranked: Vec<Scored>
+    pub scratch: Vec<Scored>
+    pub ranked_upto: u64
+    pub ranked_valid: bool
+    pub query_unchanged: bool
+}
+
+/// Startup auto-exit decision, never made from partial input: `-0` and `-1`
+/// decide only at EOF, and only while the query is still the startup query
+/// (an interactive user narrowing to zero matches is not `-0`'s contract).
+priv fn maybe_startup_exit(eof: bool, query_unchanged: bool, n: u64, first: u64, cli: Cli) -> Option<Exit> {
+    if !eof || !query_unchanged {
+        return .None
+    }
+    startup_exit(n, first, cli)
+}
+
+/// Outcome of the pre-UI `--select-1` stream: an exit to take without opening
+/// the terminal, the ranked order so far, and whether stdin reached EOF.
+pub struct PreUi {
+    pub exit: Option<Exit>
+    pub ranked: Vec<Scored>
+    pub eof: bool
+}
+
+/// Streams stdin before the UI opens (`--select-1`): a single match at EOF
+/// selects and exits 0 with the terminal never opened, and two or more
+/// matches hand over to the UI at once (matches only grow as lines arrive,
+/// so one hit can never become the only hit later). With an empty query the
+/// decision comes from the line count directly — every line matches, so no
+/// ranking and no list is built at all. Reads block until data — there is no
+/// UI yet, so there is nothing to poll.
+fn select1_stream(mut lines: Lines, query: str, cli: Cli, mut m: fuzzy.Matcher) -> PreUi needs { std.sys.Stdio } {
+    let rk: Ranker = Ranker { ranked: [], scratch: [], ranked_upto: 0u64, ranked_valid: true, query_unchanged: true }
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(262144u64)
+    let eof: bool = false
+    let going: bool = true
+    while going {
+        let at0: u64 = chunk.len()
+        let n: u64 = std.sys.Stdio.read_in(mut chunk) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bzf: cannot read stdin")
+                return PreUi { exit: .Some(Exit { picks: [], code: 2u8 }), ranked: [], eof: true }
+            }
+        }
+        if n == 0u64 {
+            eof = true
+            going = false
+        } else {
+            let d: [u8] = chunk.view_of()
+            let added: u64 = feed_chunk(mut lines, d[at0..at0 + n])
+            if query.is_empty() {
+                // the identity: every line matches — two lines already mean
+                // the UI opens, and no list is ever built
+                if lines_count(lines) >= 2u64 {
+                    going = false
+                }
+            } else {
+                if added > 0u64 {
+                    rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, mut rk)
+                }
+                if rk.ranked.len() >= 2u64 {
+                    going = false
+                }
+            }
+        }
+    }
+    if eof {
+        let added: u64 = feed_eof(mut lines)
+        if !query.is_empty() {
+            if added > 0u64 {
+                rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, mut rk)
+            }
+        }
+        // the startup decision from the count alone (the single match's gid
+        // when there is exactly one): no ids list is projected for it
+        let n: u64 = if query.is_empty() { lines_count(lines) } else { rk.ranked.len() }
+        let first: u64 = if !query.is_empty() && rk.ranked.len() > 0u64 { rk.ranked[0u64].gid.to_u64() } else { 0u64 }
+        match startup_exit(n, first, cli) {
+            .Some(e) => return PreUi { exit: .Some(e), ranked: rk.ranked, eof: true }
+            .None => ()
+        }
+    }
+    PreUi { exit: .None, ranked: rk.ranked, eof: eof }
+}
+
+/// Ranks `count` lines from `from` into the ranker's scratch (a reused
+/// buffer) and merges them into `rk.ranked` in place (its capacity is kept
+/// and reused, so an incremental refresh never allocates a second full-size
+/// list). An empty query builds nothing at all — the committed identity
+/// count already covers these lines.
+fn rank_fresh(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, mut rk: Ranker) {
+    if query.is_empty() {
+        return
+    }
+    let sc: Vec<Scored> = std.mem.take(mut rk.scratch)
+    rank_scored_into(mut m, query, lines, from, count, exact, mut sc)
+    rk.scratch = sc
+    let r: Vec<Scored> = std.mem.take(mut rk.ranked)
+    merge_scored_into(mut r, rk.scratch.view_of())
+    rk.ranked = r
+}
+
+/// Poll-wait for the keyboard between stdin bursts: long enough to actually
+/// read, short enough that streaming never waits on it.
+const KEY_POLL_NS: u64 = 250000u64
+/// How often stdin is re-checked while it is idle (a `tail -f` trickle).
+const TICK_NS: u64 = 20000000u64
+/// How long one stdin read burst may run before the keyboard is serviced.
+const PUMP_BUDGET_NS: u64 = 8000000u64
+const STDIN_BUF: u64 = 262144u64
+
+pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool) -> Exit needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let matcher: fuzzy.Matcher = fuzzy.Matcher.new(cli.case_mode)
+
+    let query: str = query0.clone()
+    let ranked: Vec<Scored> = []
+    let eof: bool = false
+
+    // --select-1 streams before the UI: one match selects at EOF with the
+    // terminal never opened; 2+ matches hand over to the UI at once.
+    if cli.select_1 {
+        let r: PreUi = select1_stream(mut lines, query, cli, mut matcher)
+        if r.exit is .Some(e) {
+            return e
+        }
+        ranked = r.ranked
+        eof = r.eof
+    } else if stdin_done {
+        // stdin was already read to EOF (a terminal-attached stdin keeps the
+        // old behavior: the keyboard is not a data source).
+        let n: u64 = lines_count(lines)
+        if !query.is_empty() {
+            ranked = rank_scored(mut matcher, query, lines, 0u64, n, cli.exact)
+        }
+        // the empty query is the identity: the startup decision comes from
+        // the line count alone, and no list is built
+        let matches: u64 = if query.is_empty() { n } else { ranked.len() }
+        let first: u64 = if !query.is_empty() && ranked.len() > 0u64 { ranked[0u64].gid.to_u64() } else { 0u64 }
+        match startup_exit(matches, first, cli) {
+            .Some(e) => return e
+            .None => ()
+        }
+        eof = true
+    }
+
+    let caps: terminal.Caps = terminal.caps_from_env()
+    let look: terminal.Look = terminal.look_from_caps(caps, .Dark)
+    let inline: u16 = cli.height
+    let hopts: terminal.HostOptions = terminal.HostOptions { mouse: false, kitty: false, probes: true, inline: inline }
+    // fzf's model: candidates come from stdin, the UI runs on the controlling terminal.
+    let (host, tty_fd): (terminal.Host, Option<std.os.Fd>) = open_host(hopts)
+    // stdin is read through a separate pipe-backed host: an EOF on stdin
+    // stops only that host, never the UI host (which must keep serving the
+    // keyboard after the input ends).
+    let stdin_host: terminal.Host = terminal.Host.from_fds(0, 1)
+    if !host.is_tty() {
+        let _ : i32 = terminal.Host.close(move host)
+        let _ : i32 = terminal.Host.close(move stdin_host)
+        close_tty(move tty_fd)
+        std.sys.Stdio.eprintln("bzf: no terminal available (use --filter for non-interactive filtering)")
+        return Exit { picks: [], code: 2u8 }
+    }
+    let ws: terminal.Winsize = host.size()
+    let all_rows: u16 = ws.ws_row
+    let cols: u16 = ws.ws_col
+    let rows: u16 = if inline > 0u16 { std.num.min<u16>(inline, all_rows) } else { all_rows }
+    if cols < 8u16 || rows < 2u16 {
+        let _ : i32 = terminal.Host.close(move host)
+        let _ : i32 = terminal.Host.close(move stdin_host)
+        close_tty(move tty_fd)
+        return Exit { picks: [], code: 2u8 }
+    }
+    let screen: terminal.Screen = terminal.Screen.new(look, cols, rows)
+    if inline > 0u16 {
+        screen.inline = inline
+    }
+
+    let st_norm: terminal.Style = terminal.default_style()
+    let st_hot: terminal.Style = terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_BOLD }
+    let st_cur: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_BLACK }, bg: .Ansi { idx: terminal.ANSI_WHITE }, attr: terminal.ATTR_NONE }
+    let st_cur_hot: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_BLACK }, bg: .Ansi { idx: terminal.ANSI_WHITE }, attr: terminal.ATTR_BOLD }
+    let st_mark: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_GREEN }, bg: .Default, attr: terminal.ATTR_BOLD }
+    let st_mark_hot: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_GREEN }, bg: .Default, attr: terminal.ATTR_UNDERLINE }
+    let st_dim: terminal.Style = terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_DIM }
+    let paint: Paint = Paint { norm: st_norm, hot: st_hot, cur: st_cur, cur_hot: st_cur_hot, mark: st_mark, mark_hot: st_mark_hot, dim: st_dim }
+    let vp: Viewport = Viewport { cols: cols, rows: rows }
+
+    // the committed list: the identity of the line count while the startup
+    // query is empty (nothing is built), else the ranked projection
+    let list: MatchList = if query.is_empty() {
+        identity_list(lines_count(lines))
+    } else {
+        MatchList.Ranked { ids: ids_of(ranked.view_of()) }
+    }
+    let st: State = State {
+        query: query,
+        list: list,
+        rh: new_result_history(),
+        pos: 0u64,
+        top: 0u64,
+        list_rows: 0u64,
+        marked: std.Set.new<u64>(),
+        mark_order: [],
+        picks: [],
+        code: 1u8,
+        running: true,
+        dirty: false,
+        held: [],
+    }
+    let rk: Ranker = Ranker { ranked: ranked, scratch: [], ranked_upto: lines_count(lines), ranked_valid: true, query_unchanged: true }
+    let rev: u64 = 0u64
+    let rdbuf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
+    let inbuf: Vec<u8> = Vec.filled<u8>(STDIN_BUF, 0u8)
+    let prof: Profile = profile_from_env()
+    // the previous generation's buffers, refilled by the next merge: both
+    // stay empty (nothing reserved) until the first keystroke needs them
+    let spare_ranked: Vec<Scored> = []
+    let spare_ids: Vec<u32> = []
+    // phase 3: the per-chunk survivor cache and the committed queries whose
+    // survivors it may hold (the newest few, with their match counts)
+    let cache: std.sync.Mutex<SurvivorCache> = std.sync.Mutex.new(new_cache(cli.case_mode, cli.exact))
+    let history: Vec<(str, u64)> = []
+
+    while st.running {
+        rev += 1u64
+        let t_draw0: u64 = if prof.on { std.perf.now_ns() } else { 0u64 }
+        let nbytes: u64 = draw_frame(mut screen, rev, vp, mut st, lines, cli, mut matcher, paint)
+        let shown_ok: bool = host.show(mut screen, nbytes)
+        if prof.on && prof.pend {
+            prof.rows.push("draw ${std.perf.now_ns() - t_draw0} matches ${cur_len(st)}")
+            prof.pend = false
+        }
+        if !shown_ok {
+            st.code = 1u8
+            st.running = false
+            break
+        }
+
+        // stdin pump: read bursts inside a small budget while data flows, so
+        // throughput is bounded by the pipe, not by the tick. The keyboard is
+        // polled right after each burst (the budget bounds its latency), and
+        // a burst ends at the budget, on idle (no data within it — a blocking
+        // wait), or at EOF; idle re-checks happen once per later tick.
+        let pumped_data: bool = false
+        let just_eof: bool = false
+        if !eof {
+            let budget_end: u64 = terminal.Host.now(host) + PUMP_BUDGET_NS
+            let pumping: bool = true
+            while pumping {
+                let n: i64 = terminal.Host.read_from(mut stdin_host, 0, budget_end, mut inbuf.items.slice_mut(0u64, STDIN_BUF))
+                if n > 0 {
+                    pumped_data = true
+                    let cnt: u64 = n.to_u64()
+                    let d: [u8] = inbuf.view_of()
+                    let _ : u64 = feed_chunk(mut lines, d[0u64..cnt])
+                    if terminal.Host.now(host) >= budget_end {
+                        pumping = false
+                    }
+                } else if n == 0 {
+                    pumping = false
+                } else {
+                    eof = true
+                    just_eof = true
+                    pumping = false
+                }
+            }
+            if just_eof {
+                let _ : u64 = feed_eof(mut lines)
+            }
+        }
+
+        // EOF settles the startup flags before the keyboard wait below can
+        // block forever: never from partial input, never after a query edit.
+        if just_eof && st.running {
+            let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, cli.exact)
+            let n_now: u64 = cur_len(st)
+            let first_now: u64 = if n_now > 0u64 { cur_gid(st, 0u64) } else { 0u64 }
+            match maybe_startup_exit(eof, rk.query_unchanged, n_now, first_now, cli) {
+                .Some(e) => {
+                    st.picks = e.picks
+                    st.code = e.code
+                    st.running = false
+                }
+                .None => ()
+            }
+        }
+        if !st.running {
+            break
+        }
+
+        // A pending query edit (or a held ENTER/TAB) is ranked on the pool;
+        // the keyboard stays served meanwhile. Lines that arrived with an
+        // unchanged query rank incrementally on this thread, as in phase 1.
+        let ranked_now: bool = st.dirty || st.held.len() > 0u64
+        if ranked_now {
+            rev = run_generation(mut st, mut rk, mut spare_ranked, mut spare_ids, mut host, mut screen, mut rdbuf, paint, mut vp, rev, inline, lines, cli, mut matcher, mut prof, mut history, cache)
+            if st.running && st.held.len() > 0u64 {
+                // fresh results are committed: the held keys act on them, in
+                // order, until one of them ends the session
+                // (`dispatch_key` flushes first, which is a no-op now)
+                let held: Vec<(u32, u8)> = std.mem.take(mut st.held)
+                for k in held.view_of() {
+                    dispatch_key(mut st, k.0, k.1, cli, mut rk, mut matcher, lines)
+                    if !st.running {
+                        break
+                    }
+                }
+            }
+        } else if rk.ranked_upto < lines_count(lines) {
+            let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, cli.exact)
+        }
+        if !st.running {
+            break
+        }
+        if st.dirty || ranked_now {
+            // the frame at the top of the loop shows the committed results
+            // (or echoes a superseding edit); keys wait until it is out
+            continue
+        }
+
+        // keyboard: the one blocking wait. At EOF it blocks with no tick;
+        // while more stdin is pending it only polls (bursts are short); else
+        // it waits one tick, fused with a pending-ESC wake.
+        let now: u64 = terminal.Host.now(host)
+        let deadline: u64 = if pumped_data {
+            now + KEY_POLL_NS
+        } else if eof {
+            screen.wait_deadline(0u64)
+        } else {
+            let tick: u64 = now + TICK_NS
+            let wd: u64 = screen.wait_deadline(0u64)
+            if wd == 0u64 || wd > tick { tick } else { wd }
+        }
+        let nread: i64 = terminal.Host.read(mut host, deadline, mut rdbuf.items.slice_mut(0u64, 4096u64))
+        if nread < 0 {
+            break
+        }
+        let ev: terminal.Event = if nread > 0 {
+            let n: u64 = nread.to_u64()
+            let inp: Vec<u8> = rdbuf.slice(0u64, n)
+            screen.keys_from_host(host)
+            screen.read_event(inp.view_of())
+        } else {
+            screen.read_event([])
+        }
+        let draining: bool = true
+        while draining {
+            if ev is .None {
+                draining = false
+            } else {
+                match ev {
+                    .Resize { cols: c, rows: r, .. } => {
+                        if !apply_resize(mut screen, mut vp, inline, c, r) {
+                            st.running = false
+                            st.code = 2u8
+                        }
+                    }
+                    .Key { code: kc, mods: km, kind: kk, .. } => {
+                        if kk == terminal.KEY_PRESS || kk == terminal.KEY_REPEAT {
+                            if !dispatch_key_async(mut st, kc, km, cli) {
+                                draining = false
+                            }
+                        }
+                    }
+                    _ => ()
+                }
+                if st.running && draining {
+                    ev = screen.read_event([])
+                } else {
+                    draining = false
+                }
+            }
+        }
+    }
+
+    let _ : i32 = terminal.Host.close(move host)
+    let _ : i32 = terminal.Host.close(move stdin_host)
+    close_tty(move tty_fd)
+    let _ : SurvivorCache = std.sync.Mutex.into_inner(move cache)
+    profile_write(prof)
+    Exit { picks: st.picks, code: st.code }
+}
+
+/// Terminal size in cells; refit by a resize event.
+@derive(Copy)
+struct Viewport {
+    pub cols: u16
+    pub rows: u16
+}
+
+/// Text styles of one frame.
+struct Paint {
+    pub norm: terminal.Style
+    pub hot: terminal.Style
+    pub cur: terminal.Style
+    pub cur_hot: terminal.Style
+    pub mark: terminal.Style
+    pub mark_hot: terminal.Style
+    pub dim: terminal.Style
+}
+
+/// How often the keyboard is polled while a ranking generation is in flight:
+/// `Host.read` cannot be woken by a worker, so the UI thread sleeps in short
+/// slices and looks at the generation between them.
+const RANK_POLL_NS: u64 = 500000u64
+/// A generation that never finishes (a trapped worker) is abandoned after this.
+const RANK_LIMIT_NS: u64 = 10000000000u64
+
+/// Paints one frame (prompt, list, counter) and returns the bytes to show.
+fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State, lines: Lines, cli: Cli, mut m: fuzzy.Matcher, paint: Paint) -> u64 {
+    let cols: u16 = vp.cols
+    let rows: u16 = vp.rows
+    let g_rows: u64 = rows.to_u64()
+    let g_cols: u64 = cols.to_u64()
+    st.list_rows = if g_rows >= 3u64 { g_rows - 2u64 } else { g_rows - 1u64 }
+    constrain(mut st)
+
+    // clear the whole grid, then paint prompt / list / info
+    terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: 0u16, y: 0u16, w: cols, h: rows }, std.text.Char(' '), paint.norm)
+    let after_prompt: u64 = terminal.put_str(mut screen.grid, 0u64, 0u64, cli.prompt, paint.norm)
+    let q_end: u64 = terminal.put_str(mut screen.grid, after_prompt, 0u64, st.query, paint.norm)
+    if q_end < g_cols {
+        terminal.put_char(mut screen.grid, q_end, 0u64, std.text.Char(' '), paint.cur)
+    }
+
+    let total: u64 = lines_count(lines)
+    let shown: u64 = cur_len(st)
+    for r in 0..st.list_rows {
+        let idx: u64 = st.top + r
+        if idx >= shown {
+            break
+        }
+        let li: u64 = cur_gid(st, idx)
+        let is_cur: bool = idx == st.pos
+        let is_mark: bool = st.marked.contains(li)
+        let ptr: str = if is_cur { "> " } else if is_mark { "+ " } else { "  " }
+        let base: terminal.Style = if is_cur { paint.cur } else if is_mark { paint.mark } else { paint.norm }
+        let hot: terminal.Style = if is_cur { paint.cur_hot } else if is_mark { paint.mark_hot } else { paint.hot }
+        terminal.put_str(mut screen.grid, 0u64, 1u64 + r, ptr, base)
+        if li >> 12 < lines.chunks.len() {
+            let line: view str = line_view(lines, li)
+            draw_line_runs(mut screen.grid, 1u64 + r, 2u64, g_cols - 2u64, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+        } else {
+            // the open slab's line: one owned copy of just this line
+            let line: str = line_staging_str(lines, li)
+            draw_line_runs(mut screen.grid, 1u64 + r, 2u64, g_cols - 2u64, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+        }
+    }
+
+    if g_rows >= 3u64 {
+        let info: str = if cli.multi && st.marked.len() > 0u64 {
+            "  ${shown}/${total} (${st.marked.len()})"
+        } else {
+            "  ${shown}/${total}"
+        }
+        terminal.put_str(mut screen.grid, 0u64, g_rows - 1u64, info, paint.dim)
+    }
+    screen.present(rev)
+}
+
+/// Fits the screen to a new terminal size; false when it is too small to draw.
+fn apply_resize(mut screen: terminal.Screen, mut vp: Viewport, inline: u16, c: u32, r: u32) -> bool {
+    let c16: u16 = std.num.min<u32>(c, 65535u32).to_u16()
+    let r16: u16 = std.num.min<u32>(r, 65535u32).to_u16()
+    screen.fit(c16, r16)
+    vp.cols = c16
+    vp.rows = if inline > 0u16 { std.num.min<u16>(inline, r16) } else { r16 }
+    c16 >= 8u16 && vp.rows >= 2u16
+}
+
+/// Whether a key consumes the current results (selection or marking), so it
+/// must not act while a query edit is still unranked.
+fn waits_for_rank(kc: u32, km: u8, multi: bool) -> bool {
+    let ctrl: bool = (km & terminal.MOD_CTRL) != 0u8
+    let alt: bool = (km & terminal.MOD_ALT) != 0u8
+    if kc == terminal.KEY_ENTER && !ctrl && !alt {
+        return true
+    }
+    kc == terminal.KEY_TAB && multi
+}
+
+/// A key while a query edit may still be unranked. Edits and movement never
+/// wait for ranking: movement acts on the committed list, and the view resets
+/// when the pending generation lands. ENTER and TAB need the fresh list, so
+/// with an unranked edit they are held for the next generation's commit.
+/// Returns false when the key was held (the rest of the batch waits with it).
+fn dispatch_key_async(mut st: State, kc: u32, km: u8, cli: Cli) -> bool {
+    if st.dirty && waits_for_rank(kc, km, cli.multi) {
+        st.held.push((kc, km))
+        return false
+    }
+    handle_key(mut st, kc, km, cli)
+    true
+}
+
+/// One ranking generation: `st.query` is ranked on the task pool inside its
+/// own scope (the fork borrows `lines`, so stdin is not pumped until the
+/// scope ends), and committed into `rk` and `st` when it finishes. The
+/// keyboard is served for the whole time the workers run: a newer edit
+/// cancels the generation (the caller starts a fresher one), ENTER/TAB for
+/// this very query are held until it commits, movement and abort never wait.
+/// Holding a key never stops the keyboard from being read, so an abort after
+/// ENTER or TAB still exits at once instead of accepting the result.
+/// Cancelling leaves the scope, which joins the workers after at most one
+/// chunk. Returns the frame revision.
+fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, mut spare_ids: Vec<u32>, mut host: terminal.Host, mut screen: terminal.Screen, mut rdbuf: Vec<u8>, paint: Paint, mut vp: Viewport, rev: u64, inline: u16, lines: Lines, cli: Cli, mut matcher: fuzzy.Matcher, mut prof: Profile, mut history: Vec<(str, u64)>, cache: std.sync.Mutex<SurvivorCache>) -> u64 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+    let n: u64 = lines_count(lines)
+    let q: str = st.query.clone()
+    // the committed query whose cached survivors are the fewest that still
+    // cover every match of this one ("" = none: every chunk is scanned)
+    let base: str = pick_base(history.view_of(), q, cli.exact)
+    let served0: u64 = cache.with { mut c: SurvivorCache => c.served }
+    let my_rev: u64 = rev
+    let exact: bool = cli.exact
+    let case_mode: fuzzy.CaseMode = cli.case_mode
+    if q.is_empty() {
+        // nothing to score: input order, filled here and now
+        let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, exact)
+        return rev
+    }
+    // step 2: an archived result for exactly this query and line count
+    // answers the edit synchronously — no fork, no rank, no merge, no cache
+    // writes; the keyboard was never blocked and the held keys act on the
+    // entry the moment this returns
+    match result_history_lookup(st.rh, q, n) {
+        .Some(slot) => {
+            serve_cached(mut st, mut rk, slot, n)
+            history_push(mut history, q, cur_len(st))
+            if prof.on {
+                prof.rows.push("gen cached q='${q}'")
+                prof.pend = true
+            }
+            return rev
+        }
+        .None => ()
+    }
+    let chunks: u64 = chunk_count(n, CHUNK_LINES)
+    let width: u64 = std.tasks.Tasks.width()
+    if width <= 1u64 || chunks <= 1u64 {
+        // no pool to overlap with: rank on this thread, exactly as before
+        let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, exact)
+        return rev
+    }
+    let t0: u64 = std.perf.now_ns()
+    let rank_ns: u64 = 0u64
+    let merge_ns: u64 = 0u64
+    let fork_ns: u64 = 0u64
+    let body_ns: u64 = 0u64
+    let merge_detail: str = ""
+    let cache_detail: str = ""
+    let committed: bool = false
+    let timed_out: bool = false
+    scope {
+        let t = fork {
+            let ts: u64 = std.perf.now_ns()
+            let runs: Vec<ChunkRun> = rank_chunks_cached(lines, q, exact, case_mode, n, CHUNK_LINES, chunks, base, cache)
+            let served: u64 = cache.with { mut c: SurvivorCache => c.served }
+            ChunkRuns { runs: runs, start_ns: ts, end_ns: std.perf.now_ns(), served: served }
+        }
+        // `done` only once the task published its result: a held ENTER/TAB
+        // (on entry or later) keeps polling, so abort keys are still read
+        let done: bool = false
+        while st.running && !done {
+            if std.tasks.Task.is_finished(t) {
+                // A held ENTER/TAB gives a pending escape sequence the time to
+                // resolve first: a lone ESC is only known to be ESC (an abort,
+                // which outranks the held key) once its timer fires.
+                if st.held.len() == 0u64 || screen.wait_deadline(0u64) == 0u64 {
+                    done = true
+                    break
+                }
+            }
+            // the poll tick is fused with a pending escape-sequence timer,
+            // as the main loop's wait is: a lone ESC becomes a key on time
+            let now: u64 = terminal.Host.now(host)
+            let poll_at: u64 = now + RANK_POLL_NS
+            let wd: u64 = screen.wait_deadline(0u64)
+            let deadline: u64 = if wd == 0u64 || wd > poll_at { poll_at } else { wd }
+            let nread: i64 = terminal.Host.read(mut host, deadline, mut rdbuf.items.slice_mut(0u64, 4096u64))
+            if nread < 0 {
+                break
+            }
+            let first: terminal.Event = if nread > 0 {
+                let cnt: u64 = nread.to_u64()
+                let inp: Vec<u8> = rdbuf.slice(0u64, cnt)
+                screen.keys_from_host(host)
+                screen.read_event(inp.view_of())
+            } else {
+                screen.read_event([])
+            }
+            {
+                let ev: terminal.Event = first
+                let draining: bool = true
+                while draining {
+                    if ev is .None {
+                        draining = false
+                    } else {
+                        match ev {
+                            .Resize { cols: c, rows: r, .. } => {
+                                if !apply_resize(mut screen, mut vp, inline, c, r) {
+                                    st.running = false
+                                    st.code = 2u8
+                                }
+                            }
+                            .Key { code: kc, mods: km, kind: kk, .. } => {
+                                if kk == terminal.KEY_PRESS || kk == terminal.KEY_REPEAT {
+                                    if !dispatch_key_async(mut st, kc, km, cli) {
+                                        draining = false
+                                    }
+                                }
+                            }
+                            _ => ()
+                        }
+                        if st.running && draining {
+                            ev = screen.read_event([])
+                        } else {
+                            draining = false
+                        }
+                    }
+                }
+                // echo the newer query at once (the list still shows the
+                // committed results); the generation itself is superseded
+                if st.query != q {
+                    if st.running {
+                        my_rev += 1u64
+                        let nbytes: u64 = draw_frame(mut screen, my_rev, vp, mut st, lines, cli, mut matcher, paint)
+                        let _ : bool = host.show(mut screen, nbytes)
+                    }
+                    break
+                }
+                // ENTER or TAB for this very query is held (in `st.held`) until
+                // the generation commits; the loop keeps reading keys meanwhile
+            }
+            if std.perf.now_ns() - t0 > RANK_LIMIT_NS {
+                timed_out = true
+                break
+            }
+        }
+        if done && st.running {
+            match std.tasks.Task.join(move t) {
+                .Ok(cr) => {
+                    // placed on this thread, into last generation's buffers
+                    // (cleared, capacity kept) so nothing is faulted in afresh
+                    rank_ns = std.perf.now_ns() - t0
+                    fork_ns = cr.start_ns - t0
+                    body_ns = cr.end_ns - cr.start_ns
+                    let runs: Vec<ChunkRun> = move cr.runs
+                    let mt: MergeTimes = merge_into(move runs, lines, CHUNK_LINES, mut spare_ranked, mut spare_ids)
+                    merge_ns = std.perf.now_ns() - t0 - rank_ns
+                    merge_detail = "fill ${mt.fill_ns} groups ${mt.groups_ns} sort ${mt.sort_ns} place ${mt.place_ns} scatter ${mt.scatter_ns} ids ${mt.ids_ns}"
+                    cache_detail = "base '${base}' served ${cr.served - served0} of ${chunks} chunks, ${cache_bytes(cache)} bytes"
+                    committed = true
+                }
+                .Err(_) => ()
+            }
+        } else {
+            std.tasks.Task.cancel(move t)
+        }
+    }
+    if prof.on && !committed {
+        prof.rows.push("gen cancelled q='${q}' query_now='${st.query}' running=${st.running} timed_out=${timed_out}")
+    }
+    if timed_out && st.running {
+        // the pool never finished (a trapped worker): keep the UI consistent
+        let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, exact)
+    }
+    if committed {
+        // the committed buffers become the next generation's spares: the
+        // merged ids become the committed Ranked list, and the previous
+        // list's ids buffer is handed back as the merge's next spare, so
+        // the ping-pong faults nothing new in after the first generation
+        std.mem.swap(mut rk.ranked, mut spare_ranked)
+        let fresh_ids: Vec<u32> = std.mem.take(mut spare_ids)
+        // step 2: archive the result — an exact-capacity copy made before
+        // the buffer becomes the committed list, so the ping-pong keeps its
+        // capacity; the slot the old list still reads is kept
+        let keep: Option<u64> = active_slot(st)
+        result_history_archive(mut st.rh, q, n, fresh_ids.view_of(), keep)
+        let fresh: MatchList = MatchList.Ranked { ids: fresh_ids }
+        std.mem.swap(mut st.list, mut fresh)
+        spare_ids = take_ids(move fresh)
+        rk.ranked_upto = n
+        rk.ranked_valid = true
+        rk.query_unchanged = false
+        st.pos = 0u64
+        st.dirty = false
+        constrain(mut st)
+        // this query's survivors may now serve the next edit (a backspace
+        // finds the query it just left, an appended character the shorter one)
+        history_push(mut history, q, cur_len(st))
+        if prof.on {
+            last_gen_stats(mut prof, t0, rank_ns, merge_ns, fork_ns, body_ns, merge_detail, cache_detail)
+        }
+    }
+    my_rev
+}
+
+/// Records one committed generation's timing line.
+fn last_gen_stats(mut prof: Profile, t0: u64, rank_ns: u64, merge_ns: u64, fork_ns: u64, body_ns: u64, merge_detail: str, cache_detail: str) {
+    prof.rows.push("gen ${std.perf.now_ns() - t0} rank ${rank_ns} (fork_start ${fork_ns} body ${body_ns}) merge ${merge_ns} [${merge_detail}] ${cache_detail}")
+    prof.pend = true
+}
+
+/// The UI terminal: `/dev/tty` when there is one (candidates may come from a pipe),
+/// else the standard descriptors.
+fn open_host(hopts: terminal.HostOptions) -> (terminal.Host, Option<std.os.Fd>) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
+    let r: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open("/dev/tty", .ReadWrite)
+    match r {
+        .Ok(fd) => {
+            let raw: i32 = fd.borrow().raw_fd()
+            let h: terminal.Host = terminal.host_open_fds(raw, raw, hopts)
+            (h, .Some(fd))
+        }
+        .Err(_) => {
+            let h: terminal.Host = terminal.Host.open_options(hopts)
+            (h, .None)
+        }
+    }
+}
+
+/// Gives back the `/dev/tty` descriptor `open_host` opened.
+fn close_tty(move tty_fd: Option<std.os.Fd>) needs { std.sys.Fs, std.sys.Stdio } {
+    match tty_fd {
+        .Some(fd) => {
+            std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: failed to close /dev/tty") }
+        }
+        .None => ()
+    }
+}
+
+/// Draws `line` at `(col0, row)` with matched spans in `hot` and the rest in `base`.
+fn draw_line_runs(mut g: terminal.Grid, row: u64, col0: u64, max_cols: u64, line: str, query: str, exact: bool, case_mode: fuzzy.CaseMode, mut m: fuzzy.Matcher, base: terminal.Style, hot: terminal.Style) {
+    let spots: Vec<u64> = highlight_spots_mode(mut m, query, line, exact, case_mode)
+    let runs: Vec<Run> = highlight_runs(spots.view_of(), line)
+    let n: u64 = line.len()
+    let limit: u64 = col0 + max_cols
+    let col: u64 = col0
+    let from: u64 = 0u64
+    for run in runs.view_of() {
+        if run.from > from && col < limit {
+            col = terminal.put_str_range(mut g, col, row, limit - col, line, from, run.from, base)
+        }
+        if col < limit {
+            col = terminal.put_str_range(mut g, col, row, limit - col, line, run.from, run.to, hot)
+        } else {
+            return
+        }
+        from = run.to
+        if from >= n {
+            return
+        }
+    }
+    if from < n && col < limit {
+        let _ : u64 = terminal.put_str_range(mut g, col, row, limit - col, line, from, n, base)
+    }
+}
+
+/// Whether a key consumes current results (selection or movement), so queued edits must rank first.
+fn ranks_before_key(kc: u32, km: u8, multi: bool) -> bool {
+    let ctrl: bool = (km & terminal.MOD_CTRL) != 0u8
+    let alt: bool = (km & terminal.MOD_ALT) != 0u8
+    let bare: bool = km == 0u8 || km == terminal.MOD_SHIFT
+    if kc == terminal.KEY_ENTER && !ctrl && !alt {
+        return true
+    }
+    if kc == terminal.KEY_TAB && multi {
+        return true
+    }
+    if bare && (kc == terminal.KEY_UP || kc == terminal.KEY_DOWN || kc == terminal.KEY_PAGE_UP || kc == terminal.KEY_PAGE_DOWN || kc == terminal.KEY_HOME || kc == terminal.KEY_END) {
+        return true
+    }
+    (kc == 'p' || kc == 'k' || kc == 'n' || kc == 'j') && ctrl
+}
+
+/// Refreshes the ranking after a drained key batch (step 1C + step 2): a
+/// query edit is answered from the result history first when an exact
+/// (query, line count) entry is archived — no ranking at all; otherwise it
+/// re-ranks everything, in place in `rk.ranked` and with the committed
+/// list's ids buffer refilled — and an edit to the empty query commits the
+/// identity (count only, no list at all, `rk.ranked` cleared with its
+/// capacity kept for the next keystroke). Otherwise, with an unchanged empty
+/// query the identity count simply grows with the input (still no ranking,
+/// no list); with an unchanged non-empty query only newly adopted lines are
+/// ranked into the scratch and merged in place — identical to ranking
+/// everything at once — unless the committed list is a cached view (no live
+/// merge order), which re-ranks fully. Returns true when a refresh ran.
+fn refresh_pending(mut st: State, mut rk: Ranker, mut m: fuzzy.Matcher, lines: Lines, exact: bool) -> bool {
+    let n: u64 = lines_count(lines)
+    if st.dirty {
+        if st.query.is_empty() {
+            // the query was cleared (ctrl-u, backspace to nothing): the
+            // committed list is the identity — nothing is built
+            rk.ranked.clear()
+            rk.ranked_upto = n
+            rk.ranked_valid = true
+            rk.query_unchanged = false
+            st.list = identity_list(n)
+            st.pos = 0u64
+            st.dirty = false
+            constrain(mut st)
+            return true
+        }
+        // step 2: an archived result for exactly this query and line count
+        // answers the edit with no ranking at all
+        match result_history_lookup(st.rh, st.query, n) {
+            .Some(slot) => {
+                serve_cached(mut st, mut rk, slot, n)
+                return true
+            }
+            .None => ()
+        }
+        rerank_commit(mut st, mut rk, mut m, lines, n, exact, true)
+        return true
+    }
+    if rk.ranked_upto < n {
+        let from: u64 = rk.ranked_upto
+        let count: u64 = n - from
+        if st.query.is_empty() {
+            // lines arrived under the empty query: the identity count grows
+            // with them; no ranking, no list
+            st.list = identity_list(n)
+            rk.ranked_upto = n
+            return true
+        }
+        if !rk.ranked_valid {
+            // the committed list is a cached view: there is no live merge
+            // order to merge into — re-rank everything
+            rerank_commit(mut st, mut rk, mut m, lines, n, exact, false)
+            return true
+        }
+        rank_fresh(mut m, st.query, lines, from, count, exact, mut rk)
+        rk.ranked_upto = n
+        let cur: MatchList = MatchList.Identity { count: 0u32 }
+        std.mem.swap(mut st.list, mut cur)
+        st.list = rank_list_into(move cur, rk.ranked.view_of())
+        constrain(mut st)
+        return true
+    }
+    false
+}
+
+/// Serves an archived result as the committed list (step 2): a live
+/// `Cached` view of the entry's ids. Zero heap work by construction — the
+/// slot's ids are read in place, the old list's buffers are dropped,
+/// `rk.ranked`'s capacity is kept for the next keystroke — and the merge
+/// order is marked not-live, so a later streaming refresh re-ranks instead
+/// of merging into a stale order.
+fn serve_cached(mut st: State, mut rk: Ranker, slot: u64, n: u64) -> () {
+    st.list = MatchList.Cached { idx: slot.to_u32() }
+    rk.ranked.clear()
+    rk.ranked_upto = n
+    rk.ranked_valid = false
+    rk.query_unchanged = false
+    st.pos = 0u64
+    st.dirty = false
+    constrain(mut st)
+}
+
+/// A full re-rank of `st.query` on this thread, committed as a `Ranked`
+/// list and archived in the result history (an exact-capacity copy — never
+/// the committed buffer itself). `is_edit` marks a query edit (resets the
+/// cursor and the startup-query flag); a streaming re-rank keeps both.
+priv fn rerank_commit(mut st: State, mut rk: Ranker, mut m: fuzzy.Matcher, lines: Lines, n: u64, exact: bool, is_edit: bool) -> () {
+    let r: Vec<Scored> = std.mem.take(mut rk.ranked)
+    rank_scored_into(mut m, st.query, lines, 0u64, n, exact, mut r)
+    rk.ranked = r
+    rk.ranked_upto = n
+    rk.ranked_valid = true
+    if is_edit {
+        rk.query_unchanged = false
+    }
+    // build the ids buffer as a local, archive the exact copy, then commit
+    // the buffer as the new list (the slot the old list still reads is kept)
+    let keep: Option<u64> = active_slot(st)
+    let cur: MatchList = MatchList.Identity { count: 0u32 }
+    std.mem.swap(mut st.list, mut cur)
+    let ids: Vec<u32> = take_ids(move cur)
+    ids_of_into(rk.ranked.view_of(), mut ids)
+    let q: str = st.query.clone()
+    result_history_archive(mut st.rh, q, n, ids.view_of(), keep)
+    st.list = MatchList.Ranked { ids: ids }
+    if is_edit {
+        st.pos = 0u64
+        st.dirty = false
+    }
+    constrain(mut st)
+}
+
+fn dispatch_key(mut st: State, kc: u32, km: u8, cli: Cli, mut rk: Ranker, mut m: fuzzy.Matcher, lines: Lines) {
+    if ranks_before_key(kc, km, cli.multi) {
+        let _ : bool = refresh_pending(mut st, mut rk, mut m, lines, cli.exact)
+        constrain(mut st)
+    }
+    handle_key(mut st, kc, km, cli)
+}
+
+/// One keypress against the picker state.
+fn handle_key(mut st: State, kc: u32, km: u8, cli: Cli) {
+    let ctrl: bool = (km & terminal.MOD_CTRL) != 0u8
+    let alt: bool = (km & terminal.MOD_ALT) != 0u8
+    let bare: bool = km == 0u8 || km == terminal.MOD_SHIFT
+
+    if kc == terminal.KEY_ENTER && !ctrl && !alt {
+        if st.marked.len() > 0u64 {
+            for li in st.mark_order.view_of() {
+                if st.marked.contains(li) {
+                    st.picks.push(li)
+                }
+            }
+        } else if st.pos < cur_len(st) {
+            st.picks.push(cur_gid(st, st.pos))
+        }
+        st.code = if st.picks.len() > 0u64 { 0u8 } else { 1u8 }
+        st.running = false
+    } else if kc == terminal.KEY_ESCAPE && km == 0u8 {
+        st.code = 130u8
+        st.running = false
+    } else if kc == 'c' && ctrl {
+        st.code = 130u8
+        st.running = false
+    } else if (kc == 'g' || kc == 'q') && ctrl {
+        st.code = 130u8
+        st.running = false
+    } else if kc == 'u' && ctrl {
+        if st.query.len() > 0u64 {
+            st.query = ""
+            st.dirty = true
+        }
+    } else if kc == 'w' && ctrl {
+        if st.query.len() > 0u64 {
+            st.query = drop_last_word(st.query)
+            st.dirty = true
+        }
+    } else if kc == terminal.KEY_BACKSPACE && bare {
+        if st.query.len() > 0u64 {
+            st.query = drop_last_char(st.query)
+            st.dirty = true
+        }
+    } else if kc == terminal.KEY_UP && bare {
+        if st.pos > 0u64 {
+            st.pos -= 1u64
+        }
+    } else if kc == terminal.KEY_DOWN && bare {
+        if st.pos + 1u64 < cur_len(st) {
+            st.pos += 1u64
+        }
+    } else if (kc == 'p' || kc == 'k') && ctrl {
+        if st.pos > 0u64 {
+            st.pos -= 1u64
+        }
+    } else if (kc == 'n' || kc == 'j') && ctrl {
+        if st.pos + 1u64 < cur_len(st) {
+            st.pos += 1u64
+        }
+    } else if kc == terminal.KEY_PAGE_UP && bare {
+        if st.pos >= st.list_rows {
+            st.pos -= st.list_rows
+        } else {
+            st.pos = 0u64
+        }
+    } else if kc == terminal.KEY_PAGE_DOWN && bare {
+        if cur_len(st) > 0u64 {
+            let np: u64 = st.pos + st.list_rows
+            let n: u64 = cur_len(st)
+            st.pos = if np < n { np } else { n - 1u64 }
+        }
+    } else if kc == terminal.KEY_HOME && bare {
+        st.pos = 0u64
+    } else if kc == terminal.KEY_END && bare {
+        if cur_len(st) > 0u64 {
+            st.pos = cur_len(st) - 1u64
+        }
+    } else if kc == terminal.KEY_TAB && cli.multi {
+        if st.pos < cur_len(st) {
+            let li: u64 = cur_gid(st, st.pos)
+            if st.marked.contains(li) {
+                let _ : bool = st.marked.remove(li)
+                let rest: Vec<u64> = []
+                for mli in st.mark_order.view_of() {
+                    if mli != li {
+                        rest.push(mli)
+                    }
+                }
+                st.mark_order = rest
+            } else {
+                let _ : bool = st.marked.insert(li)
+                st.mark_order.push(li)
+            }
+            if st.pos + 1u64 < cur_len(st) {
+                st.pos += 1u64
+            }
+        }
+    } else if bare && kc >= 32u32 && kc != 127u32 {
+        st.query.push_scalar(kc)
+        st.dirty = true
+    }
+}

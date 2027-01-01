@@ -1,0 +1,2202 @@
+namespace bzf
+
+/// Command-line options parsed from argv (an fzf-compatible subset).
+struct Cli {
+    pub help: bool = false
+    pub version: bool = false
+    pub bad: Option<str> = .None
+    pub query: str = ""
+    pub filter: Option<str> = .None
+    pub exact: bool = false
+    pub case_mode: fuzzy.CaseMode = .Smart
+    pub select_1: bool = false
+    pub exit_0: bool = false
+    pub multi: bool = false
+    pub height: u16 = 0u16
+    pub prompt: str = "> "
+}
+
+/// One highlighted byte span `[from, to)` inside a line, on UTF-8 char boundaries.
+@derive(Copy)
+pub struct Run {
+    pub from: u64
+    pub to: u64
+}
+
+fn value_arg(args: [str], i: u64) -> Option<str> {
+    if i + 1u64 < args.len() {
+        .Some(args[i + 1u64].clone())
+    } else {
+        .None
+    }
+}
+
+fn after_eq(a: str, name: str) -> str {
+    let from: u64 = name.len() + 1u64
+    if from >= a.len() {
+        return ""
+    }
+    a[from..a.len()].clone()
+}
+
+fn parse_height(v: str) -> Option<u16> {
+    let n: u64 = std.num.parse_u64(v) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if n > 65535u64 {
+        return .None
+    }
+    .Some(n.to_u16())
+}
+
+pub fn parse_cli(args: [str]) -> Cli {
+    let c: Cli = Cli {}
+    let n: u64 = args.len()
+    let i: u64 = 0u64
+    while i < n {
+        let a: str = args[i]
+        if a == "-h" || a == "--help" {
+            c.help = true
+            i += 1u64
+        } else if a == "-v" || a == "--version" {
+            c.version = true
+            i += 1u64
+        } else if a == "-1" || a == "--select-1" {
+            c.select_1 = true
+            i += 1u64
+        } else if a == "-0" || a == "--exit-0" {
+            c.exit_0 = true
+            i += 1u64
+        } else if a == "-m" || a == "--multi" {
+            c.multi = true
+            i += 1u64
+        } else if a == "--exact" {
+            c.exact = true
+            i += 1u64
+        } else if a == "-i" {
+            c.case_mode = .Insensitive
+            i += 1u64
+        } else if a == "+i" {
+            c.case_mode = .Sensitive
+            i += 1u64
+        } else if a == "-q" || a == "--query" {
+            match value_arg(args, i) {
+                .Some(v) => { c.query = v; i += 2u64 }
+                .None => { c.bad = .Some("missing value after ${a}"); i = n }
+            }
+        } else if a == "-f" || a == "--filter" {
+            match value_arg(args, i) {
+                .Some(v) => { c.filter = .Some(v); i += 2u64 }
+                .None => { c.bad = .Some("missing value after ${a}"); i = n }
+            }
+        } else if a == "--height" {
+            match value_arg(args, i) {
+                .Some(v) => {
+                    match parse_height(v) {
+                        .Some(h) => { c.height = h; i += 2u64 }
+                        .None => { c.bad = .Some("bad --height value: ${v}"); i = n }
+                    }
+                }
+                .None => { c.bad = .Some("missing value after --height"); i = n }
+            }
+        } else if a == "--prompt" {
+            match value_arg(args, i) {
+                .Some(v) => { c.prompt = v; i += 2u64 }
+                .None => { c.bad = .Some("missing value after --prompt"); i = n }
+            }
+        } else if a.starts_with("--query=") {
+            c.query = after_eq(a, "--query")
+            i += 1u64
+        } else if a.starts_with("--filter=") {
+            c.filter = .Some(after_eq(a, "--filter"))
+            i += 1u64
+        } else if a.starts_with("--height=") {
+            match parse_height(after_eq(a, "--height")) {
+                .Some(h) => { c.height = h }
+                .None => { c.bad = .Some("bad --height value: ${a}") }
+            }
+            i += 1u64
+        } else if a.starts_with("--prompt=") {
+            c.prompt = after_eq(a, "--prompt")
+            i += 1u64
+        } else {
+            c.bad = .Some("unknown option: ${a}")
+            i = n
+        }
+    }
+    c
+}
+
+/// Lines per sealed slab; a power of two, so a gid maps to its slab with a
+/// shift and a mask. Independent of the ranking chunk size.
+pub const SLAB_LINES: u64 = 4096u64
+pub const SLAB_MASK: u64 = 4095u64
+
+/// One sealed slab of input: the shadow text of up to `SLAB_LINES` lines in
+/// one `str`, each line followed by `'\n'` — including the last, so line `i`
+/// is `text[offsets[i] .. offsets[i+1] - 1]` with no end-of-slab special
+/// case. The shadow is valid UTF-8 by construction (invalid input bytes were
+/// replaced with `'?'` while sealing, byte-length-preserving); the original
+/// bytes of those lines live in `Lines.overrides`, so printing stays
+/// byte-exact. `has_non_ascii` and `has_cr` are computed once while sealing:
+/// a pure-ASCII slab with no `'\r'`-ending line may take the fused record
+/// scanner (which strips a `'\r'` before a separator itself).
+pub struct TextChunk {
+    pub text: str
+    pub offsets: Vec<u32>
+    pub has_non_ascii: bool
+    pub has_cr: bool
+}
+
+/// The whole input as sealed slabs. There is no whole-input `raw` buffer: for
+/// valid lines the shadow bytes ARE the input, and the original bytes of
+/// malformed lines are the only thing kept twice (in `overrides`, empty on
+/// valid input).
+pub struct Lines {
+    pub chunks: Vec<TextChunk>
+    pub overrides: std.Map<u32, Vec<u8>>
+    /// Total sealed lines: the ranking horizon.
+    pub sealed: u64
+    /// The slab being sealed: the sealed lines' (already shadowed) bytes
+    /// (offsets staging-local, up to `staging_used`), then the open tail's
+    /// raw bytes.
+    pub staging: std.bytes.Bytes
+    pub staging_offsets: Vec<u32>
+    pub staging_used: u64
+}
+
+/// The empty input, before anything arrives.
+pub fn empty_lines() -> Lines {
+    Lines {
+        chunks: [],
+        overrides: std.Map.new<u32, Vec<u8>>(),
+        sealed: 0u64,
+        staging: std.bytes.Bytes.new(),
+        staging_offsets: [],
+        staging_used: 0u64,
+    }
+}
+
+/// The total number of sealed lines.
+pub fn lines_count(lines: Lines) -> u64 {
+    lines.sealed
+}
+
+/// Line `gid`'s shadow text, a zero-copy view into its sealed chunk: what
+/// the picker paints, highlights and scores (a malformed line shows its
+/// shadow). The record between two separators keeps any `'\r'` byte
+/// physically — the view strips it from the content, exactly one, the same
+/// rule the fused scanner applies. Sealed chunks only: the still-open last
+/// slab's lines are served as bytes (`line_bytes`) or as one owned copy
+/// (`line_staging_str`), never as a view.
+pub fn line_view(lines: Lines, gid: u64) -> view str {
+    let c: TextChunk = lines.chunks[gid >> 12]
+    let l: u64 = gid & SLAB_MASK
+    let t: str = c.text
+    let a: u64 = c.offsets[l].to_u64()
+    let b: u64 = c.offsets[l + 1u64].to_u64() - 1u64
+    if b > a && t.byte(b - 1u64) == '\r' {
+        return t[a..b - 1u64]
+    }
+    t[a..b]
+}
+
+/// Content bounds `[a, b)` of a line of the still-open slab, inside the
+/// staging buffer: its separator stays out, and one trailing `'\r'` is
+/// stripped, exactly `seal_line`'s rule.
+fn staging_bounds(lines: Lines, gid: u64) -> (u64, u64) {
+    let l: u64 = gid & SLAB_MASK
+    let a: u64 = lines.staging_offsets[l].to_u64()
+    let after: u64 = if l + 1u64 < lines.staging_offsets.len() { lines.staging_offsets[l + 1u64].to_u64() } else { lines.staging_used }
+    let b: u64 = after - 1u64
+    if b > a && lines.staging.byte(b - 1u64) == '\r' {
+        return (a, b - 1u64)
+    }
+    (a, b)
+}
+
+/// One line of the still-open slab as an owned string, for painting while
+/// input is still arriving (a copy of that one line; nothing else reads the
+/// open slab as text).
+pub fn line_staging_str(lines: Lines, gid: u64) -> str {
+    let b: (u64, u64) = staging_bounds(lines, gid)
+    lines.staging.to_str_range(b.0, b.1) ?? "?"
+}
+
+/// Line `gid`'s shadow bytes — what matching scores and highlights: the
+/// sealed chunk's view, or the open slab's, both already shadowed in place.
+/// (Printing uses `line_bytes`, which prefers a malformed line's originals.)
+fn line_shadow_bytes(lines: Lines, gid: u64) -> [u8] {
+    if (gid >> 12) < lines.chunks.len() {
+        line_view(lines, gid)
+    } else {
+        let b: (u64, u64) = staging_bounds(lines, gid)
+        lines.staging.view_range(b.0, b.1)
+    }
+}
+
+/// Line `gid`'s original bytes — its override when the line was malformed,
+/// else its shadow bytes, which are the same thing: what printing emits.
+/// Serves sealed chunks zero-copy and the open slab without a copy.
+pub fn line_bytes(lines: Lines, gid: u64) -> [u8] {
+    match lines.overrides.get_view(gid.to_u32()) {
+        .Some(v) => v.view_of()
+        .None => line_shadow_bytes(lines, gid)
+    }
+}
+
+/// Line `gid`'s byte length (the shadow preserves it; this is the
+/// tie-breaking length).
+pub fn line_len(lines: Lines, gid: u64) -> u64 {
+    if (gid >> 12) < lines.chunks.len() {
+        let c: TextChunk = lines.chunks[gid >> 12]
+        let l: u64 = gid & SLAB_MASK
+        let a: u64 = c.offsets[l].to_u64()
+        let b: u64 = c.offsets[l + 1u64].to_u64() - 1u64
+        let t: str = c.text
+        if b > a && t.byte(b - 1u64) == '\r' {
+            return b - 1u64 - a
+        }
+        b - a
+    } else {
+        let b: (u64, u64) = staging_bounds(lines, gid)
+        b.1 - b.0
+    }
+}
+
+/// Splits raw stdin bytes into lines by feeding them through the streaming
+/// feeder: drops a trailing empty piece (final newline), strips `'\r'` line
+/// endings, keeps inner empty lines. Every line is kept even when its bytes
+/// are not valid UTF-8; matching uses the shadow.
+pub fn split_lines_bytes(move data: Vec<u8>) -> Lines {
+    let lines: Lines = empty_lines()
+    let _ : u64 = feed_chunk(mut lines, data.view_of())
+    let _ : u64 = feed_eof(mut lines)
+    lines
+}
+
+/// Feeds one stdin chunk: appends it to the staging slab, seals every
+/// complete line (shadowing invalid bytes and remembering their originals),
+/// and seals whole `SLAB_LINES`-line slabs as they fill. Returns how many
+/// lines were added. Same semantics as `split_lines_bytes` on the same bytes.
+pub fn feed_chunk(mut lines: Lines, chunk: [u8]) -> u64 {
+    let before: u64 = lines.sealed
+    lines.staging.push_bytes(chunk)
+    let at: u64 = lines.staging_used
+    let end: u64 = lines.staging.len()
+    while at < end {
+        let nl: u64 = std.bytes.find_byte(lines.staging.view_of(), at, end, '\n')
+        if nl >= end {
+            break
+        }
+        seal_line(mut lines, at, nl)
+        at = nl + 1u64
+    }
+    lines.staging_used = at
+    while lines.staging_offsets.len() >= SLAB_LINES {
+        finalize_chunk(mut lines)
+    }
+    lines.sealed - before
+}
+
+/// At EOF: a nonempty open tail is the final line (it had no trailing `'\n'`
+/// of its own, so one is appended — the slab's invariant that every line,
+/// including the last, ends with a separator), the partial slab is sealed
+/// with exact capacities, and the staging buffers are dropped so nothing
+/// stays reserved once loading is over.
+pub fn feed_eof(mut lines: Lines) -> u64 {
+    let before: u64 = lines.sealed
+    let tail_from: u64 = lines.staging_used
+    if lines.staging.len() > tail_from {
+        lines.staging.push_byte('\n')
+        let nl: u64 = lines.staging.len() - 1u64
+        seal_line(mut lines, tail_from, nl)
+        lines.staging_used = lines.staging.len()
+    }
+    if lines.staging_offsets.len() > 0u64 {
+        finalize_chunk(mut lines)
+    }
+    lines.staging = std.bytes.Bytes.new()
+    lines.staging_offsets = []
+    lines.staging_used = 0u64
+    lines.sealed - before
+}
+
+/// Seals the line occupying staging `[start, nl)`: strips one trailing
+/// `'\r'`, replaces invalid bytes in place with `'?'` (keeping the original
+/// bytes in `overrides`) and records the line's start.
+fn seal_line(mut lines: Lines, start: u64, nl: u64) {
+    let end: u64 = nl
+    if end > start && lines.staging.byte(end - 1u64) == '\r' {
+        end -= 1u64
+    }
+    let line: [u8] = lines.staging.view_range(start, end)
+    if !((try std.bytes.validate_utf8(line)).is_ok()) {
+        // byte-exact printing later: the line's original bytes
+        lines.overrides.insert(lines.sealed.to_u32(), line.to_vec())
+        // same-length shadow in place, so the slab stays valid UTF-8
+        let shadow: Vec<u8> = shadow_bytes(line)
+        lines.staging.copy_from_slice(start, shadow.view_of(), 0u64, shadow.len())
+    }
+    lines.staging_offsets.push(start.to_u32())
+    lines.sealed += 1u64
+}
+
+/// Seals the first `SLAB_LINES` staged lines (all of them, when fewer)
+/// into a `TextChunk`: an exact-capacity copy of those lines' bytes turned
+/// into one `str` without a further copy, exact-capacity offsets, and the
+/// slab flags computed from the chunk's own bytes. Any lines after them and
+/// the open tail stay in staging, shifted to its start, so nothing buffered
+/// is lost or re-read; the staging buffer keeps its capacity.
+fn finalize_chunk(mut lines: Lines) {
+    let have: u64 = lines.staging_offsets.len()
+    if have == 0u64 {
+        return
+    }
+    let n: u64 = if have > SLAB_LINES { SLAB_LINES } else { have }
+    // the slab's bytes end where the next still-staged line begins (or, with
+    // none left, after the last line's separator)
+    let used: u64 = if have > n { lines.staging_offsets[n].to_u64() } else { lines.staging_used }
+    let exact: std.bytes.Bytes = std.bytes.Bytes.with_capacity(used)
+    exact.push_bytes(lines.staging.view_range(0u64, used))
+    // valid UTF-8 by construction, so lossy keeps every byte as is
+    let text: str = exact.into_str_lossy()
+    let offsets: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
+    let i: u64 = 0u64
+    while i < n {
+        offsets.push(lines.staging_offsets[i])
+        i += 1u64
+    }
+    offsets.push(used.to_u32())
+    let tb: [u8] = text
+    let has_non_ascii: bool = std.bytes.find_non_ascii(tb, 0u64, used) < used
+    // a shadow line still ending in '\r' (raw '\r\r') keeps the chunk off
+    // the fused scanner (plain '\r\n' is fine: the scanner strips one)
+    let has_cr: bool = {
+        let flag: bool = false
+        let j: u64 = 0u64
+        while !flag && j < n {
+            let a: u64 = lines.staging_offsets[j].to_u64()
+            let b_end: u64 = if j + 1u64 < have { lines.staging_offsets[j + 1u64].to_u64() - 1u64 } else { used - 1u64 }
+            let ce: u64 = if b_end > a && lines.staging.byte(b_end - 1u64) == '\r' { b_end - 1u64 } else { b_end }
+            if ce > a && lines.staging.byte(ce - 1u64) == '\r' {
+                flag = true
+            }
+            j += 1u64
+        }
+        flag
+    }
+    lines.chunks.push(TextChunk {
+        text: text,
+        offsets: offsets,
+        has_non_ascii: has_non_ascii,
+        has_cr: has_cr,
+    })
+    // the rest stays: leftover lines' offsets shift down, the buffer drops
+    // the sealed prefix (the open tail moves to its start)
+    let keep: u64 = have - n
+    if keep > 0u64 {
+        let k: u64 = 0u64
+        while k < keep {
+            lines.staging_offsets[k] = (lines.staging_offsets[n + k].to_u64() - used).to_u32()
+            k += 1u64
+        }
+    }
+    lines.staging_offsets.truncate(keep)
+    lines.staging.consume(used)
+    lines.staging_used -= used
+}
+
+/// Byte-length-preserving shadow of one raw line: each byte that cannot start
+/// (or continue) a valid UTF-8 sequence becomes `?`; valid multi-byte
+/// characters are copied whole, never split.
+fn shadow_bytes(line: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(line.len())
+    let n: u64 = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        let len: u64 = utf8_valid_seq_len(line, i)
+        if len > 0u64 {
+            let j: u64 = 0u64
+            while j < len {
+                out.push(line[i + j])
+                j += 1u64
+            }
+            i += len
+        } else {
+            out.push('?')
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Length of the valid UTF-8 sequence starting at `i` (1..4), or 0 when byte
+/// `i` cannot start one or the sequence is truncated or ill-formed before the
+/// line ends. Rejects overlong forms, surrogates, and scalars above U+10FFFF.
+fn utf8_valid_seq_len(d: [u8], i: u64) -> u64 {
+    let n: u64 = d.len()
+    let b0: u8 = d[i]
+    if b0 < 0x80u8 {
+        return 1u64
+    }
+    let need: u64 = if b0 >= 0xF0u8 {
+        3u64
+    } else if b0 >= 0xE0u8 {
+        2u64
+    } else if b0 >= 0xC2u8 {
+        1u64
+    } else {
+        return 0u64
+    }
+    if i + need >= n {
+        return 0u64
+    }
+    let b1: u8 = d[i + 1u64]
+    let b1ok: bool = if b0 == 0xE0u8 {
+        b1 >= 0xA0u8 && b1 <= 0xBFu8
+    } else if b0 == 0xEDu8 {
+        b1 >= 0x80u8 && b1 <= 0x9Fu8
+    } else if b0 == 0xF0u8 {
+        b1 >= 0x90u8 && b1 <= 0xBFu8
+    } else if b0 == 0xF4u8 {
+        b1 >= 0x80u8 && b1 <= 0x8Fu8
+    } else {
+        b1 >= 0x80u8 && b1 <= 0xBFu8
+    }
+    if !b1ok {
+        return 0u64
+    }
+    let k: u64 = 2u64
+    while k <= need {
+        let bc: u8 = d[i + k]
+        if bc < 0x80u8 || bc > 0xBFu8 {
+            return 0u64
+        }
+        k += 1u64
+    }
+    need + 1u64
+}
+
+/// The input line indices the query keeps, best first.
+pub fn ranked_ids(mut m: fuzzy.Matcher, query: str, lines: Lines, exact: bool) -> Vec<u32> {
+    let n: u64 = lines.sealed
+    if query.is_empty() {
+        let all: Vec<u32> = Vec.with_capacity<u32>(n)
+        let i: u64 = 0u64
+        while i < n {
+            all.push(i.to_u32())
+            i += 1u64
+        }
+        return all
+    }
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
+    let rows: Vec<Row> = rank_rows(mut m, m.mode, terms.view_of(), lines, 0u64, n)
+    sort_rows(mut rows)
+    let ids: Vec<u32> = Vec.with_capacity<u32>(rows.len())
+    for r in rows.view_of() {
+        ids.push(r.index)
+    }
+    ids
+}
+
+/// A fuzzy score narrowed to 32 bits for the ranked list: saturating at the
+/// i32 edges, monotonic, and exact on every real fuzzy score (rank_lines'
+/// scores stay far inside i32). Two different i64 scores that saturate to the
+/// same i32 become a tie, settled by (len, gid) exactly as an equal-score tie.
+pub fn score_i32(s: i64) -> i32 {
+    if s > 2147483647i64 {
+        2147483647i32
+    } else if s < -2147483648i64 {
+        -2147483648i32
+    } else {
+        s.to_i32()
+    }
+}
+
+/// One ranked line: total score, raw byte length, and global input id —
+/// 12 bytes, half the previous 24 (step 1C). `rank_lines` order: score
+/// descending, then the shorter line, then input order.
+@derive(Copy)
+pub struct Scored {
+    pub score: i32
+    pub len: u32
+    pub gid: u32
+}
+
+/// The committed result list of the current query (step 1C). An empty query
+/// matches every line in input order, so it commits an `Identity` — a count,
+/// and match *i* is line *i*: no list is ever built, at startup, while input
+/// streams, or after the query is cleared. A non-empty query commits its
+/// matches as gids (`Ranked`), best first — or, after an edit that an
+/// archived result already answers (step 2), reads the entry live from the
+/// result history (`Cached`). Both list kinds cap at the u32 line count (the
+/// same cap the slab offsets and the overrides map already impose, 4 G lines).
+pub enum MatchList {
+    Identity { count: u32 }
+    Ranked { ids: Vec<u32> }
+    /// A result served from slot `idx` of the result history: reads the
+    /// entry's own ids — no copy, no allocation — and the entry stays put
+    /// (the slot a committed list reads is never evicted).
+    Cached { idx: u32 }
+}
+
+/// How many matches the committed list holds (`rh` resolves a `Cached` view).
+priv fn matches_len(list: MatchList, rh: ResultHistory) -> u64 {
+    if list is .Identity { count: c } {
+        c.to_u64()
+    } else if list is .Ranked { ids: v } {
+        v.len()
+    } else if list is .Cached { idx: k } {
+        if rh.slots[k.to_u64()] is .Some(e) {
+            e.ids.len()
+        } else {
+            0u64
+        }
+    } else {
+        0u64
+    }
+}
+
+/// The gid of match `i` — line `i` itself for the identity.
+priv fn match_gid(list: MatchList, rh: ResultHistory, i: u64) -> u64 {
+    if list is .Ranked { ids: v } {
+        v[i].to_u64()
+    } else if list is .Cached { idx: k } {
+        if rh.slots[k.to_u64()] is .Some(e) {
+            e.ids[i].to_u64()
+        } else {
+            0u64
+        }
+    } else {
+        i
+    }
+}
+
+/// The identity list of `count` lines.
+pub fn identity_list(count: u64) -> MatchList {
+    MatchList.Identity { count: count.to_u32() }
+}
+
+/// The ids buffer of a committed list (empty when it is the identity or a
+/// cached view — the entry owns its copy).
+pub fn take_ids(move list: MatchList) -> Vec<u32> {
+    match list {
+        .Identity { .. } => []
+        .Ranked { ids } => ids
+        .Cached { .. } => []
+    }
+}
+
+/// Refills `out` with the gids of `scored`, in order: clear + push, so the
+/// caller's buffer and its capacity are reused across refreshes.
+pub fn ids_of_into(scored: [Scored], mut out: Vec<u32>) -> () {
+    out.clear()
+    for s in scored {
+        out.push(s.gid)
+    }
+}
+
+/// Refills the ids buffer of `list` from `scored` in place (capacity kept)
+/// and returns it as the committed `Ranked` list.
+pub fn rank_list_into(move list: MatchList, scored: [Scored]) -> MatchList {
+    let ids: Vec<u32> = take_ids(move list)
+    ids_of_into(scored, mut ids)
+    MatchList.Ranked { ids: ids }
+}
+
+// ─── Step 2: the result history (instant backspaces) ───────────────────────
+//
+// Every committed generation's result is archived — an exact-capacity copy
+// of the gids, never the ping-pong buffers themselves, so those keep their
+// capacity for the next generation — in a small fixed array of slots under
+// a strict byte cap. A later query edit (a backspace, ctrl-w, or retyping
+// what was just deleted) whose exact (query, line count) was archived is
+// served by reading the entry live: no fork, no rank, no merge, no copy.
+
+/// One archived committed result: the query, the line count of the input
+/// when it was committed (new lines make the entry a safe miss), the match
+/// gids in `rank_lines` order (an exact-capacity copy), and the archive
+/// stamp (FIFO eviction order).
+pub struct HistoryEntry {
+    pub query: str
+    pub line_count: u32
+    pub ids: Vec<u32>
+    pub seq: u64
+}
+
+/// The archived results: a fixed array of `HISTORY_SLOTS` slots,
+/// FIFO-evicted under `HISTORY_CAP_BYTES`. A slot is stable — an entry lives
+/// at one index until it is evicted, so a committed `MatchList.Cached`
+/// never shifts — and lookup is an exact (query, line count) match.
+pub struct ResultHistory {
+    pub slots: Vec<Option<HistoryEntry>>
+    pub seq: u64
+    pub bytes: u64
+}
+
+/// How many results may be archived at once.
+pub const HISTORY_SLOTS: u64 = 8u64
+/// The strict byte cap of the whole history (ids + queries + overhead).
+pub const HISTORY_CAP_BYTES: u64 = 12u64 * 1024u64 * 1024u64
+/// Counted per archived entry: the ids' bytes, the query's bytes and a
+/// fixed overhead (the entry record and the Vec buffer header).
+pub const HISTORY_ENTRY_OVERHEAD: u64 = 64u64
+/// "No slot" for an archive's exclusion set.
+pub const NO_SLOT: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+pub fn new_result_history() -> ResultHistory {
+    ResultHistory { slots: Vec.filled<Option<HistoryEntry>>(HISTORY_SLOTS, .None), seq: 0u64, bytes: 0u64 }
+}
+
+/// The exact bytes one archived (query, ids) result costs.
+pub fn result_history_entry_bytes(query: str, ids_len: u64) -> u64 {
+    ids_len * 4u64 + query.len() + HISTORY_ENTRY_OVERHEAD
+}
+
+/// The slot holding an archived result for exactly this (query, line
+/// count), if any.
+pub fn result_history_lookup(rh: ResultHistory, query: str, line_count: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < rh.slots.len() {
+        if rh.slots[i] is .Some(e) {
+            if e.line_count.to_u64() == line_count && e.query == query {
+                return .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// The first free slot, if any.
+fn result_history_free_slot(rh: ResultHistory) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < rh.slots.len() {
+        if rh.slots[i] is .None {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// The oldest occupied slot that is neither `keep` nor `skip`.
+fn result_history_oldest_slot(rh: ResultHistory, keep: Option<u64>, skip: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < rh.slots.len() {
+        if rh.slots[i] is .Some(e) {
+            if !(keep is .Some(k) && k == i) && i != skip {
+                if best is .None || e.seq < best_seq {
+                    best = .Some(i)
+                    best_seq = e.seq
+                }
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// The bytes of the entry in slot `i` (0 when the slot is free).
+fn result_history_slot_bytes(rh: ResultHistory, i: u64) -> u64 {
+    if rh.slots[i] is .Some(e) {
+        result_history_entry_bytes(e.query, e.ids.len())
+    } else {
+        0u64
+    }
+}
+
+/// Archives the committed result (query, line count, ids) as an
+/// exact-capacity copy of `ids` — never the committed buffer itself, so the
+/// ping-pong buffers keep their capacity. `keep` names a slot that must
+/// survive eviction (the one the committed list is still reading). A query
+/// already archived for the same line count, the empty query, and an entry
+/// alone over the cap are all skipped.
+pub fn result_history_archive(mut rh: ResultHistory, query: str, line_count: u64, ids: [u32], keep: Option<u64>) -> () {
+    if query.is_empty() {
+        return
+    }
+    if result_history_lookup(rh, query, line_count) is .Some(_) {
+        return
+    }
+    let want: u64 = result_history_entry_bytes(query, ids.len)
+    if want > HISTORY_CAP_BYTES {
+        return
+    }
+    // the destination: a free slot, else the oldest entry that is not kept
+    let dst: u64 = match result_history_free_slot(rh) {
+        .Some(f) => f
+        .None => match result_history_oldest_slot(rh, keep, NO_SLOT) {
+            .Some(o) => o
+            .None => return
+        }
+    }
+    // the destination's occupant (the oldest, or nothing) makes room
+    let had: u64 = result_history_slot_bytes(rh, dst)
+    rh.bytes -= had
+    rh.slots[dst] = .None
+    // cap pressure: evict more of the oldest entries (never the kept one,
+    // never the destination) until the entry fits
+    while rh.bytes + want > HISTORY_CAP_BYTES {
+        let victim: u64 = match result_history_oldest_slot(rh, keep, dst) {
+            .Some(v) => v
+            .None => return
+        }
+        let freed: u64 = result_history_slot_bytes(rh, victim)
+        rh.bytes -= freed
+        rh.slots[victim] = .None
+    }
+    // the exact-capacity copy — never the ping-pong buffers themselves
+    let copy: Vec<u32> = Vec.with_capacity<u32>(ids.len)
+    for id in ids {
+        copy.push(id)
+    }
+    rh.slots[dst] = .Some(HistoryEntry { query: query.clone(), line_count: line_count.to_u32(), ids: copy, seq: rh.seq })
+    rh.seq += 1u64
+    rh.bytes += want
+}
+
+/// Optional phase timings of the interactive loop (`BZF_PROFILE=<file>`): one
+/// line per ranking refresh and per draw that followed it, in nanoseconds.
+pub struct Profile {
+    pub on: bool
+    pub path: str
+    pub rows: Vec<str>
+    pub pend: bool
+}
+
+pub fn profile_from_env() -> Profile needs { std.sys.Env } {
+    match std.sys.Env.var("BZF_PROFILE") {
+        .Some(p) => Profile { on: true, path: p, rows: [], pend: false }
+        .None => Profile { on: false, path: "", rows: [], pend: false }
+    }
+}
+
+pub fn profile_write(prof: Profile) needs { std.sys.Fs, std.sys.Stdio } {
+    if !prof.on {
+        return
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for r in prof.rows.view_of() {
+        out.push_str(r)
+        out.push_str("\n")
+    }
+    std.sys.Fs.write(prof.path, std.bytes.Bytes.into_vec(move out)) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write BZF_PROFILE file") }
+}
+
+/// Ranks `count` shadow lines starting at global id `from` into `Scored`
+/// records, in `rank_lines` order (identical to ranking all lines at once).
+/// An empty query keeps input order (no scoring, gid ascending).
+pub fn rank_scored(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool) -> Vec<Scored> {
+    let out: Vec<Scored> = []
+    rank_scored_into(mut m, query, lines, from, count, exact, mut out)
+    out
+}
+
+/// `rank_scored` refilling the caller's buffer in place (clear + push: the
+/// buffer and its capacity are reused across refreshes, no allocator churn).
+pub fn rank_scored_into(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, mut out: Vec<Scored>) -> () {
+    out.clear()
+    let n: u64 = lines.sealed
+    if from >= n || count == 0u64 {
+        return
+    }
+    let to: u64 = if from + count > n { n } else { from + count }
+    if query.is_empty() {
+        let gid: u64 = from
+        while gid < to {
+            out.push(Scored { score: 0i32, len: line_len(lines, gid).to_u32(), gid: gid.to_u32() })
+            gid += 1u64
+        }
+        return
+    }
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
+    let rows: Vec<Row> = rank_rows(mut m, m.mode, terms.view_of(), lines, from, to)
+    sort_rows(mut rows)
+    for r in rows.view_of() {
+        out.push(Scored { score: r.score, len: r.len, gid: (from + r.index.to_u64()).to_u32() })
+    }
+}
+
+/// Whether `a` sorts before `b` in `rank_lines` order.
+fn scored_before(a: Scored, b: Scored) -> bool {
+    if a.score != b.score {
+        return a.score > b.score
+    }
+    if a.len != b.len {
+        return a.len < b.len
+    }
+    a.gid < b.gid
+}
+
+/// Merges two `rank_lines`-ordered lists into one: identical to ranking their
+/// union at once (gid is unique, so every tie is fully determined).
+@overflow(wrap)
+pub fn merge_scored(a: [Scored], b: [Scored]) -> Vec<Scored> {
+    let out: Vec<Scored> = Vec.with_capacity<Scored>(a.len() + b.len())
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    while i < na || j < nb {
+        if j >= nb {
+            out.push(a[i])
+            i += 1u64
+        } else if i >= na {
+            out.push(b[j])
+            j += 1u64
+        } else if scored_before(a[i], b[j]) {
+            out.push(a[i])
+            i += 1u64
+        } else {
+            out.push(b[j])
+            j += 1u64
+        }
+    }
+    out
+}
+
+/// Merges `b` into `a` in place (step 1C): `a` grows by `b.len` blanks and is
+/// then filled from the end backwards — both lists are in `rank_lines` order,
+/// so the later of `a[i]`/`b[j]` takes the last free slot — one pass, zero
+/// fresh allocation (capacity grows geometrically only). Identical result to
+/// `merge_scored`: the caller's committed buffer is reused, so an incremental
+/// refresh never allocates a second full-size list while the old one is alive.
+@overflow(wrap)
+pub fn merge_scored_into(mut a: Vec<Scored>, b: [Scored]) -> () {
+    let n: u64 = a.len()
+    let m: u64 = b.len()
+    let total: u64 = n + m
+    let blank: Scored = Scored { score: 0i32, len: 0u32, gid: 0u32 }
+    if total > a.len() {
+        a.reserve(total - a.len())
+        while a.len() < total {
+            a.push(blank)
+        }
+    }
+    // oi = ai + bi + 1 always; once b is exhausted (bi < 0) the remaining
+    // head of a is already in place, so the walk can stop
+    let ai: i64 = n.to_i64() - 1i64
+    let bi: i64 = m.to_i64() - 1i64
+    let oi: i64 = total.to_i64() - 1i64
+    while oi >= 0i64 {
+        if bi < 0i64 {
+            break
+        } else if ai < 0i64 {
+            a[oi.to_u64()] = b[bi.to_u64()]
+            bi -= 1i64
+        } else if scored_before(a[ai.to_u64()], b[bi.to_u64()]) {
+            // a is the earlier match: b takes the last slot
+            a[oi.to_u64()] = b[bi.to_u64()]
+            bi -= 1i64
+        } else {
+            a[oi.to_u64()] = a[ai.to_u64()]
+            ai -= 1i64
+        }
+        oi -= 1i64
+    }
+}
+
+/// Lines per ranking chunk: chunk `c` covers gids `[c * CHUNK_LINES, (c + 1) * CHUNK_LINES)`.
+pub const CHUNK_LINES: u64 = 4096u64
+
+/// A committed ranking: the full `rank_lines` order and, beside it, the same
+/// order as gids (the merge writes both, so the UI never re-projects them).
+pub struct RankResult {
+    pub ranked: Vec<Scored>
+    pub ids: Vec<u32>
+    /// Nanoseconds the chunk ranking and the merge took (0 when unused).
+    pub rank_ns: u64
+    pub merge_ns: u64
+}
+
+/// One maximal stretch of equal `(score, len)` inside a chunk's ordered run.
+/// A run is in `rank_lines` order, so such stretches are contiguous, and in
+/// gid order inside the stretch. `out` is the stretch's global position once
+/// `merge_into` has placed it. All fields are 32-bit (step 1C): scores are
+/// saturated `score_i32` values, and the counts/positions fit a chunk and the
+/// u32 line cap.
+@derive(Copy)
+pub struct Group {
+    pub score: i32
+    pub len: u32
+    pub start: u32
+    pub count: u32
+    pub out: u32
+}
+
+/// A chunk's stretch, tagged with the chunk it came from.
+@derive(Copy)
+pub struct Grouped {
+    pub g: Group
+    pub chunk: u64
+}
+
+/// The stretches of one chunk's run: `run[i]` is gid `base + run[i].index`.
+pub fn groups_of(run: [fuzzy.Ranked], base: u64, lines: Lines) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let n: u64 = run.len()
+    let i: u64 = 0u64
+    while i < n {
+        let j: u64 = i + 1u64
+        let score: i32 = score_i32(run[i].score)
+        let len: u32 = span_len(lines, base + run[i].index).to_u32()
+        while j < n && score_i32(run[j].score) == score && span_len(lines, base + run[j].index).to_u32() == len {
+            j += 1u64
+        }
+        out.push(Group { score: score, len: len, start: i.to_u32(), count: (j - i).to_u32(), out: 0u32 })
+        i = j
+    }
+    out
+}
+
+/// Raw byte length of input line `gid`.
+fn span_len(lines: Lines, gid: u64) -> u64 {
+    line_len(lines, gid)
+}
+
+/// `rank_lines` order over stretches: score descending, then the shorter
+/// line; a shared key keeps chunk order, which is gid order.
+fn grouped_before(a: Grouped, b: Grouped) -> std.Ordering {
+    if a.g.score != b.g.score {
+        return if a.g.score > b.g.score { .Less } else { .Greater }
+    }
+    if a.g.len != b.g.len {
+        return if a.g.len < b.g.len { .Less } else { .Greater }
+    }
+    if a.chunk == b.chunk { .Equal } else if a.chunk < b.chunk { .Less } else { .Greater }
+}
+
+/// Places ordered chunk runs (run `c` = `rank_lines` on chunk `c`, whose
+/// first gid is `c * chunk_lines`) into one `rank_lines`-ordered list by
+/// counting instead of comparing: every run is already in final order, so the
+/// global order is "for each `(score, len)` key in key order, chunk 0's items,
+/// then chunk 1's, ...". Positions come from a sort of the (few) stretches,
+/// the items are then copied without a single comparison. Deterministic
+/// whatever order the chunks finished in, because every item's place depends
+/// only on its key, its chunk and its rank inside the stretch. Both output
+/// buffers are cleared and refilled, so a caller that keeps two sets (one
+/// committed, one spare) never faults in fresh pages per keystroke. All the
+/// arithmetic is counters and offsets bounded by the u32 line cap, so the
+/// function runs under wrapping arithmetic (no checked-overflow branches).
+@overflow(wrap)
+pub fn merge_into(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64, mut ranked: Vec<Scored>, mut ids: Vec<u32>) -> MergeTimes needs { std.tasks.Tasks } {
+    let t0: u64 = std.perf.now_ns()
+    ranked.clear()
+    ids.clear()
+    let k: u64 = runs.len()
+    let total: u64 = 0u64
+    for r in runs.view_of() {
+        total += r.run.len()
+    }
+    if total == 0u64 {
+        return MergeTimes { fill_ns: std.perf.now_ns() - t0, groups_ns: 0u64, sort_ns: 0u64, place_ns: 0u64, scatter_ns: 0u64, ids_ns: 0u64 }
+    }
+    let blank: Scored = Scored { score: 0i32, len: 0u32, gid: 0u32 }
+    let i: u64 = 0u64
+    while i < total {
+        ranked.push(blank)
+        ids.push(0u32)
+        i += 1u64
+    }
+    let t1: u64 = std.perf.now_ns()
+    // the workers tagged each run with its stretches while it was still hot
+    let width: u64 = std.tasks.Tasks.width()
+    let workers: u64 = std.num.min<u64>(width, k)
+    let flat: Vec<Grouped> = []
+    for c in 0..k {
+        for g in runs[c].groups.view_of() {
+            flat.push(Grouped { g: g, chunk: c })
+        }
+    }
+    let t2: u64 = std.perf.now_ns()
+    flat.sort_by { (a: Grouped, b: Grouped) -> std.Ordering => grouped_before(a, b) }
+    let t3: u64 = std.perf.now_ns()
+    // stretches of one key are contiguous and in chunk order after the sort:
+    // the first gets the key's base, each next one continues where the
+    // previous ended, and the next key starts after all of them
+    let cursor: u64 = 0u64
+    let pos: u64 = 0u64
+    for i in 0..flat.len() {
+        let gr: Grouped = flat[i]
+        if i == 0u64 || gr.g.score != flat[i - 1u64].g.score || gr.g.len != flat[i - 1u64].g.len {
+            pos = cursor
+        }
+        flat[i] = Grouped { g: Group { out: pos.to_u32(), ..gr.g }, chunk: gr.chunk }
+        pos += gr.g.count.to_u64()
+        cursor += gr.g.count.to_u64()
+    }
+    let t4: u64 = std.perf.now_ns()
+    // scatter: `ranked` is filled through disjoint slices on the pool, each
+    // slice copying the part of every stretch that falls inside it (the
+    // stretches are in output order), then `ids` copies the gids beside it
+    let parts: u64 = std.num.max<u64>(workers * 4u64, 1u64)
+    let part_len: u64 = std.num.max<u64>(total / parts, 1u64)
+    std.tasks.par_for_chunks_mut<Scored>(mut ranked.items.slice_mut(0u64, total), part_len, |idx: u64, mut part: [Scored]| -> () {
+        let lo: u64 = idx * part_len
+        let hi: u64 = std.num.min<u64>(lo + part_len, total)
+        // first stretch that reaches `lo` (binary search over output order)
+        let a: u64 = 0u64
+        let b: u64 = flat.len()
+        while a < b {
+            let mid: u64 = (a + b) / 2u64
+            if flat[mid].g.out.to_u64() + flat[mid].g.count.to_u64() > lo { b = mid } else { a = mid + 1u64 }
+        }
+        let g: u64 = a
+        while g < flat.len() && flat[g].g.out.to_u64() < hi {
+            let gr: Grouped = flat[g]
+            let from: u64 = std.num.max<u64>(gr.g.out.to_u64(), lo)
+            let to: u64 = std.num.min<u64>(gr.g.out.to_u64() + gr.g.count.to_u64(), hi)
+            let run: [fuzzy.Ranked] = runs[gr.chunk].run.view_of()
+            let base: u64 = gr.chunk * chunk_lines
+            let j: u64 = from
+            while j < to {
+                let r: fuzzy.Ranked = run[gr.g.start.to_u64() + (j - gr.g.out.to_u64())]
+                part[j - lo] = Scored { score: score_i32(r.score), len: gr.g.len, gid: (base + r.index).to_u32() }
+                j += 1u64
+            }
+            g += 1u64
+        }
+    })
+    let t5: u64 = std.perf.now_ns()
+    std.tasks.par_for_chunks_mut<u32>(mut ids.items.slice_mut(0u64, total), part_len, |idx: u64, mut part: [u32]| -> () {
+        let lo: u64 = idx * part_len
+        let j: u64 = 0u64
+        while j < part.len() {
+            part[j] = ranked[lo + j].gid
+            j += 1u64
+        }
+    })
+    let t6: u64 = std.perf.now_ns()
+    MergeTimes { fill_ns: t1 - t0, groups_ns: t2 - t1, sort_ns: t3 - t2, place_ns: t4 - t3, scatter_ns: t5 - t4, ids_ns: t6 - t5 }
+}
+
+/// Phase timings of one `merge_into` (nanoseconds).
+@derive(Copy)
+pub struct MergeTimes {
+    pub fill_ns: u64
+    pub groups_ns: u64
+    pub sort_ns: u64
+    pub place_ns: u64
+    pub scatter_ns: u64
+    pub ids_ns: u64
+}
+
+/// `merge_into` on fresh buffers.
+pub fn merge_runs(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64) -> RankResult needs { std.tasks.Tasks } {
+    let ranked: Vec<Scored> = []
+    let ids: Vec<u32> = []
+    let _ : MergeTimes = merge_into(move runs, lines, chunk_lines, mut ranked, mut ids)
+    RankResult { ranked: ranked, ids: ids, rank_ns: 0u64, merge_ns: 0u64 }
+}
+
+/// Chunk runs tagged with their chunk index, in whatever order they arrived:
+/// the same result as `merge_into` on the runs in chunk order. (Workers hand
+/// `for_n_bounded`'s index-ordered vector to `merge_into`; this is the same
+/// placement proof for tagged, shuffled arrivals.)
+priv fn merge_arrivals(move arrivals: Vec<(u64, Vec<fuzzy.Ranked>)>, chunks: u64, lines: Lines, chunk_lines: u64) -> RankResult needs { std.tasks.Tasks } {
+    let runs: Vec<ChunkRun> = Vec.filled<ChunkRun>(chunks, ChunkRun { run: [], groups: [] })
+    for a in arrivals.view_of() {
+        let run: Vec<fuzzy.Ranked> = a.1.clone()
+        let groups: Vec<Group> = groups_of(run.view_of(), a.0 * chunk_lines, lines)
+        runs[a.0] = ChunkRun { run: run, groups: groups }
+    }
+    let ranked: Vec<Scored> = []
+    let ids: Vec<u32> = []
+    let _ : MergeTimes = merge_into(move runs, lines, chunk_lines, mut ranked, mut ids)
+    RankResult { ranked: ranked, ids: ids, rank_ns: 0u64, merge_ns: 0u64 }
+}
+
+/// Workers for one ranking: the pool's width (never more than 64, never more
+/// than there are chunks).
+fn rank_workers(chunks: u64) -> u64 needs { std.tasks.Tasks } {
+    let width: u64 = std.tasks.Tasks.width()
+    std.num.min<u64>(std.num.min<u64>(width, chunks), 64u64)
+}
+
+/// Ranks lines `[0, upto)` for `query` on the task pool and returns exactly
+/// `rank_scored` on the same lines (same order, same ties), plus its gids.
+/// Chunk `c` covers `chunk_lines` lines from `c * chunk_lines`; each chunk is
+/// one `rank_lines` call (limit 0) on a worker's own matcher, and the ordered
+/// chunk runs are placed by `merge_into`. Workers notice cancellation between
+/// chunks; a cancelled call's result is never committed.
+pub fn rank_parallel(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64) -> RankResult needs { std.tasks.Tasks } {
+    let n: u64 = lines_count(lines)
+    let end: u64 = if upto < n { upto } else { n }
+    let width: u64 = std.tasks.Tasks.width()
+    let chunks: u64 = chunk_count(end, chunk_lines)
+    if query.is_empty() || width <= 1u64 || chunks <= 1u64 {
+        let t0: u64 = std.perf.now_ns()
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+        let ranked: Vec<Scored> = rank_scored(mut m, query, lines, 0u64, end, exact)
+        let ids: Vec<u32> = ids_of(ranked.view_of())
+        return RankResult { ranked: ranked, ids: ids, rank_ns: std.perf.now_ns() - t0, merge_ns: 0u64 }
+    }
+    let t0: u64 = std.perf.now_ns()
+    let runs: Vec<ChunkRun> = rank_chunks(lines, query, exact, case_mode, end, chunk_lines, chunks)
+    let t1: u64 = std.perf.now_ns()
+    let out: RankResult = merge_runs(move runs, lines, chunk_lines)
+    out.rank_ns = t1 - t0
+    out.merge_ns = std.perf.now_ns() - t1
+    out
+}
+
+/// How many `chunk_lines`-line chunks cover `[0, end)`.
+pub fn chunk_count(end: u64, chunk_lines: u64) -> u64 {
+    if end == 0u64 || chunk_lines == 0u64 { 0u64 } else { (end - 1u64) / chunk_lines + 1u64 }
+}
+
+/// Ranks `[0, upto)` as ordered chunk runs, one `rank_lines` call per chunk,
+/// over the task pool (`chunks` = `chunk_count(upto, chunk_lines)`, at least
+/// 2). Run `c` is chunk `c`'s matches in `rank_lines` order, exactly as
+/// `rank_lines` returned them. Workers notice cancellation between chunks; a
+/// cancelled call's runs are never merged.
+pub fn rank_chunks(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
+    let n: u64 = lines_count(lines)
+    let end: u64 = if upto < n { upto } else { n }
+    let workers: u64 = rank_workers(chunks)
+    std.tasks.for_n_bounded(chunks, workers, |c: u64| -> ChunkRun {
+        if std.tasks.scope_cancelled() {
+            return ChunkRun { run: [], groups: [] }
+        }
+        let from: u64 = c * chunk_lines
+        let count: u64 = if from + chunk_lines > end { end - from } else { chunk_lines }
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+        let run: Vec<fuzzy.Ranked> = rank_chunk(mut m, query, lines, from, count, exact)
+        let groups: Vec<Group> = groups_of(run.view_of(), from, lines)
+        ChunkRun { run: run, groups: groups }
+    })
+}
+
+// ─── The byte engine ────────────────────────────────────────────────────────
+//
+// Scores each line through the fuzzy package's public byte-level APIs
+// instead of `rank_lines`' `[str]` slices, so the input can live in slabs
+// with zero-copy line views. Every function here is proven byte-equal to
+// `rank_lines` by the differential tests in engine_tests.blood ("byte engine
+// equals rank_lines ..." and the survivor-cache randomized test).
+
+fn cont(b: u8) -> bool { b >= 0x80u8 && b <= 0xBFu8 }
+
+/// Byte width of the Unicode White_Space scalar starting at `at`, or 0. The
+/// slab is valid UTF-8 by construction, so overlong forms cannot occur.
+fn ws_width_at(d: [u8], at: u64, limit: u64) -> u64 {
+    if at >= limit {
+        return 0u64
+    }
+    let b0: u8 = d[at]
+    if b0 < 128u8 {
+        return if std.bytes.is_space(b0) { 1u64 } else { 0u64 }
+    }
+    let len: u64 = if b0 >= 0xC2u8 && b0 <= 0xDFu8 { 2u64 } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 { 3u64 } else { 4u64 }
+    if len == 4u64 || at + len > limit {
+        // a 4-byte scalar is never White_Space
+        return 0u64
+    }
+    let k: u64 = 1u64
+    while k < len {
+        if !cont(d[at + k]) {
+            return 0u64
+        }
+        k += 1u64
+    }
+    let code: u32 = if len == 2u64 {
+        ((b0.to_u32() & 0x1Fu32) << 6u32) | (d[at + 1u64].to_u32() & 0x3Fu32)
+    } else {
+        ((b0.to_u32() & 0x0Fu32) << 12u32) | ((d[at + 1u64].to_u32() & 0x3Fu32) << 6u32) | (d[at + 2u64].to_u32() & 0x3Fu32)
+    }
+    match std.text.Char.check(code) {
+        .Some(c) => if std.text.is_whitespace(c) { len } else { 0u64 }
+        .None => 0u64
+    }
+}
+
+/// Byte width of the Unicode White_Space scalar ending immediately before `hi`.
+fn ws_width_before(d: [u8], lo: u64, hi: u64) -> u64 {
+    if hi <= lo {
+        return 0u64
+    }
+    let last: u8 = d[hi - 1u64]
+    if last < 128u8 {
+        return if std.bytes.is_space(last) { 1u64 } else { 0u64 }
+    }
+    // walk back over continuation bytes to the lead byte (at most 3 steps)
+    let start: u64 = hi - 1u64
+    while start > lo && cont(d[start]) && hi - start < 4u64 {
+        start -= 1u64
+    }
+    let b0: u8 = d[start]
+    let len: u64 = if b0 >= 0xC2u8 && b0 <= 0xDFu8 { 2u64 } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 { 3u64 } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 { 4u64 } else { return 0u64 }
+    if len == 4u64 || start + len != hi {
+        return 0u64
+    }
+    let k: u64 = 1u64
+    while k < len {
+        if !cont(d[start + k]) {
+            return 0u64
+        }
+        k += 1u64
+    }
+    let code: u32 = if len == 2u64 {
+        ((b0.to_u32() & 0x1Fu32) << 6u32) | (d[start + 1u64].to_u32() & 0x3Fu32)
+    } else {
+        ((b0.to_u32() & 0x0Fu32) << 12u32) | ((d[start + 1u64].to_u32() & 0x3Fu32) << 6u32) | (d[start + 2u64].to_u32() & 0x3Fu32)
+    }
+    match std.text.Char.check(code) {
+        .Some(c) => if std.text.is_whitespace(c) { len } else { 0u64 }
+        .None => 0u64
+    }
+}
+
+/// The multi-term path's edge trimming, replicated: leading Unicode
+/// White_Space is trimmed for Prefix/Whole and trailing for Suffix/Whole,
+/// disabled on an edge where the needle itself starts or ends with
+/// whitespace.
+fn trim_for(kind: fuzzy.TermKind, needle: [u8], line: [u8]) -> [u8] {
+    let n: u64 = needle.len
+    let left: bool = kind is fuzzy.TermKind.Prefix | fuzzy.TermKind.Whole && ws_width_at(needle, 0u64, n) == 0u64
+    let right: bool = kind is fuzzy.TermKind.Suffix | fuzzy.TermKind.Whole && ws_width_before(needle, 0u64, n) == 0u64
+    let lo: u64 = 0u64
+    let hi: u64 = line.len
+    if left {
+        while true {
+            let w: u64 = ws_width_at(line, lo, hi)
+            if w == 0u64 {
+                break
+            }
+            lo += w
+        }
+    }
+    if right {
+        while true {
+            let w: u64 = ws_width_before(line, lo, hi)
+            if w == 0u64 {
+                break
+            }
+            hi -= w
+        }
+    }
+    line[lo..hi]
+}
+
+/// Where a term's kind sits in a line.
+fn anchor_of(kind: fuzzy.TermKind) -> fuzzy.Anchor {
+    match kind {
+        .Exact => fuzzy.Anchor.Exact
+        .Boundary => fuzzy.Anchor.Boundary
+        .Prefix => fuzzy.Anchor.Prefix
+        .Suffix => fuzzy.Anchor.Suffix
+        .Whole => fuzzy.Anchor.Whole
+        .Fuzzy => fuzzy.Anchor.Exact
+    }
+}
+
+/// One prepared anchored needle per term (fuzzy terms ignore theirs).
+fn anchor_slots(terms: [fuzzy.Term], case: fuzzy.CaseMode) -> Vec<fuzzy.AnchorSlot> {
+    let slots: Vec<fuzzy.AnchorSlot> = []
+    for t in terms {
+        slots.push(fuzzy.AnchorSlot.new(t.text, fuzzy.fold_of(case, t.text)))
+    }
+    slots
+}
+
+/// One line's total score for the parsed terms (`.None`: the line is
+/// rejected). Fuzzy terms score through `score_only_folded`, anchored terms
+/// through a prepared `AnchorSlot` + `anchored_score` (with the trimming the
+/// multi-term path applies), negated fuzzy through `is_subseq`; a negated
+/// term that matches rejects the line, one that does not match adds 0.
+fn score_line(mut m: fuzzy.Matcher, case: fuzzy.CaseMode, terms: [fuzzy.Term], slots: [fuzzy.AnchorSlot], line: [u8]) -> Option<i64> {
+    let total: i64 = 0i64
+    let k: u64 = 0u64
+    while k < terms.len {
+        let t: fuzzy.Term = terms[k]
+        let fold: fuzzy.CaseFold = fuzzy.fold_of(case, t.text)
+        let sc: Option<i64> = if t.negate {
+            if t.kind is fuzzy.TermKind.Fuzzy {
+                if fuzzy.is_subseq(t.text, line, fold) { .None } else { .Some(0i64) }
+            } else {
+                match m.anchored_score(slots[k], trim_for(t.kind, t.text, line), anchor_of(t.kind)) {
+                    .Some(_) => .None
+                    .None => .Some(0i64)
+                }
+            }
+        } else if t.kind is fuzzy.TermKind.Fuzzy {
+            m.score_only_folded(t.text, line, fold)
+        } else {
+            m.anchored_score(slots[k], trim_for(t.kind, t.text, line), anchor_of(t.kind))
+        }
+        match sc {
+            .None => return .None
+            .Some(v) => total += v
+        }
+        k += 1u64
+    }
+    .Some(total)
+}
+
+/// `rank_lines` order key: score descending, then the shorter line, then
+/// input order — 12 bytes (step 1C): score saturated to i32, length and
+/// index 32-bit (a line and the input are both bounded by the u32 caps the
+/// slab model already imposes).
+@derive(Copy)
+struct Row {
+    index: u32
+    score: i32
+    len: u32
+}
+
+fn row_before(a: Row, b: Row) -> std.Ordering {
+    if a.score != b.score {
+        return if a.score > b.score { .Less } else { .Greater }
+    }
+    if a.len != b.len {
+        return if a.len < b.len { .Less } else { .Greater }
+    }
+    if a.index == b.index { .Equal } else if a.index < b.index { .Less } else { .Greater }
+}
+
+/// `rank_lines`' own output sort, ported: the two counting-sort shortcuts
+/// and the comparator fallback. The score span is computed in i64 so that
+/// boundary-value i32 scores (span up to 2^32) cannot wrap; the function's
+/// arithmetic is otherwise counters and bucket sums, all bounded, so it runs
+/// under wrapping arithmetic.
+@overflow(wrap)
+fn sort_rows(mut rows: Vec<Row>) {
+    let n: u64 = rows.len()
+    if n == 0u64 {
+        return
+    }
+    let rv: [Row] = rows.view_of()
+    let min_s: i32 = rv[0u64].score
+    let max_s: i32 = min_s
+    let max_l: u32 = rv[0u64].len
+    let i: u64 = 1u64
+    while i < n {
+        if rv[i].score < min_s { min_s = rv[i].score }
+        if rv[i].score > max_s { max_s = rv[i].score }
+        if rv[i].len > max_l { max_l = rv[i].len }
+        i += 1u64
+    }
+    // max >= min always (both are scan extremes), so the i64 difference is
+    // exact even when both scores sit on the i32 edges
+    let span: i64 = max_s.to_i64() - min_s.to_i64()
+    let span_u: u64 = span.to_u64()
+    if span_u == 0u64 && max_l <= 4096u32 {
+        let cnt: Vec<u64> = Vec.filled<u64>(max_l.to_u64() + 1u64, 0u64)
+        for i in 0..n {
+            cnt[rv[i].len.to_u64()] = cnt[rv[i].len.to_u64()] + 1u64
+        }
+        let acc: u64 = 0u64
+        for b in 0u64..(max_l.to_u64() + 1u64) {
+            let c: u64 = cnt[b]
+            cnt[b] = acc
+            acc += c
+        }
+        let out: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
+        for i in 0..n {
+            let r: Row = rv[i]
+            let d: u64 = cnt[r.len.to_u64()]
+            cnt[r.len.to_u64()] = d + 1u64
+            out[d] = r
+        }
+        rows = out
+        return
+    }
+    if span_u < 2048u64 && max_l <= 1024u32 {
+        let lcnt: Vec<u64> = Vec.filled<u64>(max_l.to_u64() + 1u64, 0u64)
+        let scnt: Vec<u64> = Vec.filled<u64>(span_u + 1u64, 0u64)
+        // sign-extended u64s: max - score is exact and >= 0 for every score
+        let ms_u: u64 = max_s.to_u64()
+        for i in 0..n {
+            lcnt[rv[i].len.to_u64()] = lcnt[rv[i].len.to_u64()] + 1u64
+            let sb: u64 = ms_u - rv[i].score.to_u64()
+            scnt[sb] = scnt[sb] + 1u64
+        }
+        let la: u64 = 0u64
+        for b in 0u64..(max_l.to_u64() + 1u64) {
+            let c: u64 = lcnt[b]
+            lcnt[b] = la
+            la += c
+        }
+        let sa: u64 = 0u64
+        for b in 0u64..(span_u + 1u64) {
+            let c: u64 = scnt[b]
+            scnt[b] = sa
+            sa += c
+        }
+        let tmp: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
+        for i in 0..n {
+            let r: Row = rv[i]
+            let d: u64 = lcnt[r.len.to_u64()]
+            lcnt[r.len.to_u64()] = d + 1u64
+            tmp[d] = r
+        }
+        let tv: [Row] = tmp.view_of()
+        let out: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
+        for i in 0..n {
+            let r: Row = tv[i]
+            let sb: u64 = ms_u - r.score.to_u64()
+            let d: u64 = scnt[sb]
+            scnt[sb] = d + 1u64
+            out[d] = r
+        }
+        rows = out
+        return
+    }
+    rows.sort_by { (a: Row, b: Row) -> std.Ordering => row_before(a, b) }
+}
+
+fn needle_pure_ascii(needle: [u8]) -> bool {
+    std.bytes.find_non_ascii(needle, 0u64, needle.len) == needle.len
+}
+
+/// Scores lines `[from, to)` into rows with chunk-relative indices. A single
+/// positive fuzzy ASCII term over a clean slab takes the fused SIMD record
+/// scanner (its scores are `rank_lines`' own); everything else scores per
+/// line through `score_line`. Full slabs live in `chunks`; the still-open
+/// last slab's sealed lines live in the staging buffer and are scored in
+/// place (a view, no copy) while input keeps arriving.
+fn rank_rows(mut m: fuzzy.Matcher, case: fuzzy.CaseMode, terms: [fuzzy.Term], lines: Lines, from: u64, to: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let single: bool = terms.len == 1u64 && !terms[0u64].negate && terms[0u64].kind is fuzzy.TermKind.Fuzzy && needle_pure_ascii(terms[0u64].text)
+    let slots: Vec<fuzzy.AnchorSlot> = anchor_slots(terms, case)
+    let sv: [fuzzy.AnchorSlot] = slots.view_of()
+    let s: u64 = from >> 12
+    while s * SLAB_LINES < to {
+        let base: u64 = s * SLAB_LINES
+        let l0: u64 = if from > base { from - base } else { 0u64 }
+        let l1: u64 = if to < base + SLAB_LINES { to - base } else { SLAB_LINES }
+        if s < lines.chunks.len() {
+            let chunk: TextChunk = lines.chunks[s]
+            let n_here: u64 = chunk.offsets.len() - 1u64
+            let end: u64 = if l1 > n_here { n_here } else { l1 }
+            if l0 < end {
+                if single && !chunk.has_non_ascii && !chunk.has_cr {
+                    scan_slab(mut m, terms[0u64].text, case, chunk.text, chunk.offsets.view_of(), chunk.offsets[end].to_u64(), base, l0, end, from, mut rows)
+                } else {
+                    let l: u64 = l0
+                    while l < end {
+                        let gid: u64 = base + l
+                        let line: [u8] = line_view(lines, gid)
+                        if score_line(mut m, case, terms, sv, line) is .Some(sc) {
+                            rows.push(Row { index: (gid - from).to_u32(), score: score_i32(sc), len: line.len.to_u32() })
+                        }
+                        l += 1u64
+                    }
+                }
+            }
+        } else {
+            // the open slab: sealed lines scored in place from staging (views)
+            let offs: [u32] = lines.staging_offsets.view_of()
+            let n_here: u64 = offs.len
+            let end: u64 = if l1 > n_here { n_here } else { l1 }
+            if l0 < end {
+                let stop: u64 = if end < n_here { offs[end].to_u64() } else { lines.staging_used }
+                let sealed: [u8] = lines.staging.view_range(0u64, lines.staging_used)
+                if single {
+                    // clean for the fused scanner? pure ASCII, and no shadow
+                    // line still ending in '\r' (raw '\r\r'; plain '\r\n'
+                    // is fine: the scanner strips one itself)
+                    let clean: bool = std.bytes.find_non_ascii(sealed, 0u64, sealed.len) == sealed.len
+                    if clean {
+                        let i: u64 = 0u64
+                        while clean && i < n_here {
+                            let a: u64 = offs[i].to_u64()
+                            let b_end: u64 = if i + 1u64 < n_here { offs[i + 1u64].to_u64() - 1u64 } else { lines.staging_used - 1u64 }
+                            let ce: u64 = if b_end > a && lines.staging.byte(b_end - 1u64) == '\r' { b_end - 1u64 } else { b_end }
+                            if ce > a && lines.staging.byte(ce - 1u64) == '\r' {
+                                clean = false
+                            }
+                            i += 1u64
+                        }
+                    }
+                    if clean {
+                        scan_slab(mut m, terms[0u64].text, case, sealed, offs, stop, base, l0, end, from, mut rows)
+                    } else {
+                        let l: u64 = l0
+                        while l < end {
+                            let gid: u64 = base + l
+                            let line: [u8] = line_shadow_bytes(lines, gid)
+                            if score_line(mut m, case, terms, sv, line) is .Some(sc) {
+                                rows.push(Row { index: (gid - from).to_u32(), score: score_i32(sc), len: line.len.to_u32() })
+                            }
+                            l += 1u64
+                        }
+                    }
+                } else {
+                    let l: u64 = l0
+                    while l < end {
+                        let gid: u64 = base + l
+                        let line: [u8] = line_shadow_bytes(lines, gid)
+                        if score_line(mut m, case, terms, sv, line) is .Some(sc) {
+                            rows.push(Row { index: (gid - from).to_u32(), score: score_i32(sc), len: line.len.to_u32() })
+                        }
+                        l += 1u64
+                    }
+                }
+            }
+        }
+        s += 1u64
+    }
+    rows
+}
+
+/// The fused scanner over one slab's lines `[l0, l1)` — `t` the slab's sealed
+/// bytes, `offs` its line starts, `stop` the end of line `l1 - 1`'s separator
+/// (the last offset, or `staging_used` for the open slab). Hits come back in
+/// ascending byte order, so one cursor walks the offsets (no per-hit search),
+/// and `len_cr >> 1` is the line length (the scanner strips the record's one
+/// trailing `'\r'` itself, exactly the feeder's rule).
+fn scan_slab(mut m: fuzzy.Matcher, needle: [u8], case: fuzzy.CaseMode, t: [u8], offs: [u32], stop: u64, base: u64, l0: u64, l1: u64, from: u64, mut rows: Vec<Row>) {
+    let fold: fuzzy.CaseFold = fuzzy.fold_of(case, needle)
+    let hits: Vec<fuzzy.ScanHit> = []
+    let pos0: u64 = offs[l0].to_u64()
+    let _ : u64 = m.scan_ascii_records(needle, t, pos0, stop, '\n', fold, .Score, 0u8, 0u8, 0u64, mut hits)
+    let li: u64 = l0
+    let n_off: u64 = offs.len
+    for h in hits.view_of() {
+        let next: u64 = if li + 1u64 < n_off { offs[li + 1u64].to_u64() } else { stop }
+        while next <= h.start {
+            li += 1u64
+            next = if li + 1u64 < n_off { offs[li + 1u64].to_u64() } else { stop }
+        }
+        let gid: u64 = base + li
+        rows.push(Row { index: (gid - from).to_u32(), score: score_i32(h.score), len: (h.len_cr >> 1u64).to_u32() })
+    }
+}
+
+/// ─── Phase 3: the per-chunk survivor cache ─────────────────────────────────
+///
+/// For every *full* chunk the cache remembers, for the most recent queries,
+/// which lines of the chunk matched that query ("survivors", ascending
+/// positions inside the chunk). A later query whose matches are provably a
+/// subset of a remembered query's matches (`guarantees_subset`) is ranked on
+/// the survivors alone: `rank_lines` scores each line on its own and orders
+/// ties by input order, so scoring the survivors in gid order yields exactly
+/// the run the whole chunk would give. Everything else scans the whole chunk.
+///
+/// Bounds. An entry is kept only when its query matched at most
+/// `CACHE_MAX_SURVIVORS` lines of the chunk (a quarter of a 4096-line chunk:
+/// past that, scoring the survivors is no longer clearly cheaper than the
+/// scan, and the entry would be a quarter of the chunk). Each chunk keeps a
+/// ring of at most `CACHE_ENTRIES` entries, replaced oldest first, so a
+/// backspace finds the query it just left. The ring shrinks for huge inputs
+/// so that the whole cache stays within `CACHE_MAX_BYTES`; a query longer
+/// than `CACHE_QUERY_MAX` bytes is not remembered (its text would dominate
+/// the entry). Nothing is stored for the partial last chunk, and a chunk
+/// whose generation was cancelled is not stored at all.
+pub const CACHE_ENTRIES: u64 = 8u64
+pub const CACHE_MAX_SURVIVORS: u64 = 1024u64
+pub const CACHE_MAX_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+pub const CACHE_QUERY_MAX: u64 = 64u64
+
+/// The lines of one chunk that matched `query`, ascending.
+pub struct CacheEntry {
+    pub query: str
+    pub survivors: Vec<u32>
+}
+
+/// One chunk's entries: a ring of at most `SurvivorCache.ring` of them,
+/// replaced oldest first (`next` counts the stores so far).
+pub struct ChunkCache {
+    pub entries: Vec<CacheEntry>
+    pub next: u64
+}
+
+/// The survivor cache of one picker session, behind a `Mutex` taken three
+/// times per generation at most (step 3): `cache_sync` (input bookkeeping),
+/// one read snapshot of the base survivors before the workers rank, and one
+/// write flush of the whole generation's stores after they finish — the
+/// workers themselves never touch the mutex. Entries are pure functions of
+/// (chunk lines, query, mode), so they stay valid while more lines arrive.
+pub struct SurvivorCache {
+    pub chunks: Vec<ChunkCache>
+    pub case_mode: fuzzy.CaseMode
+    pub exact: bool
+    pub ring: u64
+    pub bytes: u64
+    pub served: u64
+    pub stored: u64
+}
+
+pub fn new_cache(case_mode: fuzzy.CaseMode, exact: bool) -> SurvivorCache {
+    SurvivorCache { chunks: [], case_mode: case_mode, exact: exact, ring: CACHE_ENTRIES, bytes: 0u64, served: 0u64, stored: 0u64 }
+}
+
+/// Survivors an entry may hold for chunks of `chunk_lines` lines.
+pub fn cache_cap(chunk_lines: u64) -> u64 {
+    std.num.min<u64>(CACHE_MAX_SURVIVORS, chunk_lines)
+}
+
+/// Accounted size of an entry: its survivors, its query text and a fixed
+/// allowance for the record itself.
+fn entry_bytes(e: CacheEntry) -> u64 {
+    e.survivors.len() * 4u64 + 32u64 + e.query.len()
+}
+
+/// Entries per chunk that keep the whole cache within `CACHE_MAX_BYTES` even
+/// if every entry is full (fewer for inputs with very many chunks, none once
+/// even one full entry per chunk would exceed the budget).
+fn ring_size(full_chunks: u64, chunk_lines: u64) -> u64 {
+    if full_chunks == 0u64 {
+        return CACHE_ENTRIES
+    }
+    let per_entry: u64 = cache_cap(chunk_lines) * 4u64 + 32u64 + CACHE_QUERY_MAX
+    std.num.min<u64>(CACHE_ENTRIES, (CACHE_MAX_BYTES / full_chunks) / per_entry)
+}
+
+/// Accounted bytes of the whole cache.
+pub fn cache_bytes(cache: std.sync.Mutex<SurvivorCache>) -> u64 {
+    cache.with { mut c: SurvivorCache => c.bytes }
+}
+
+/// Brings the cache in line with the input: one slot per full chunk, and the
+/// ring size for that many chunks (entries beyond a shrunken ring are dropped).
+fn cache_sync(cache: std.sync.Mutex<SurvivorCache>, full_chunks: u64, chunk_lines: u64) {
+    cache.with { mut c: SurvivorCache =>
+        let missing: u64 = if full_chunks > c.chunks.len() { full_chunks - c.chunks.len() } else { 0u64 }
+        if missing > 0u64 {
+            c.chunks.reserve(missing)
+            while c.chunks.len() < full_chunks {
+                c.chunks.push(ChunkCache { entries: [], next: 0u64 })
+            }
+        }
+        let ring: u64 = ring_size(c.chunks.len(), chunk_lines)
+        if ring != c.ring {
+            let bytes: u64 = 0u64
+            for ci in 0..c.chunks.len() {
+                if c.chunks[ci].entries.len() > ring {
+                    c.chunks[ci].entries.truncate(ring)
+                }
+                for e in c.chunks[ci].entries.view_of() {
+                    bytes += entry_bytes(e)
+                }
+            }
+            c.ring = ring
+            c.bytes = bytes
+        }
+    }
+}
+
+/// Chunk `ci`'s survivors for `base` when it remembers them (counted as one
+/// chunk served from the cache), else `None` — on a cache the caller already
+/// holds: the generation's read snapshot takes ONE lock and snapshots every
+/// full chunk before any worker starts (step 3; the workers used to take the
+/// mutex once per chunk).
+priv fn cache_take_locked(mut c: SurvivorCache, ci: u64, base: str) -> Option<Vec<u32>> {
+    let found: Option<Vec<u32>> = .None
+    if ci < c.chunks.len() {
+        for e in c.chunks[ci].entries.view_of() {
+            if found is .None && e.query == base {
+                found = .Some(e.survivors.clone())
+            }
+        }
+    }
+    if found is .Some(_) {
+        c.served += 1u64
+    }
+    found
+}
+
+/// Remembers `run` (a whole chunk's `rank_lines` output for `query`) as chunk
+/// `ci`'s newest entry, when the query was selective enough to be worth it —
+/// on a cache the caller already holds: the generation's write flush takes
+/// ONE lock after the workers finish and stores every eligible chunk's run
+/// (a cancelled generation flushes nothing). The survivors are gathered in
+/// gid order through a bitmap (a line's position is below `chunk_lines`),
+/// not sorted: `rank_lines` returns them in score order, and the survivor
+/// path must score them in gid order, the order ties are broken in.
+priv fn cache_store_locked(mut c: SurvivorCache, ci: u64, query: str, run: [fuzzy.Ranked], cap: u64, chunk_lines: u64) {
+    if query.len() > CACHE_QUERY_MAX || run.len() > cap {
+        return
+    }
+    let survivors: Vec<u32> = Vec.with_capacity<u32>(run.len())
+    if chunk_lines <= 4096u64 {
+        // a 4096-line chunk needs 64 words: the bitmap stays on the stack
+        let bits: [u64; 64] = [0u64; 64]
+        for r in run {
+            let at: u64 = r.index / 64u64
+            bits[at] = bits[at] | (1u64 << (r.index % 64u64))
+        }
+        let words: [u64] = bits[0u64..64u64]
+        let p: u64 = 0u64
+        while p < chunk_lines {
+            let w: u64 = words[p / 64u64]
+            if w != 0u64 {
+                let off: u64 = 0u64
+                while off < 64u64 && p + off < chunk_lines {
+                    if (w >> off) & 1u64 == 1u64 {
+                        survivors.push((p + off).to_u32())
+                    }
+                    off += 1u64
+                }
+            }
+            p += 64u64
+        }
+    } else {
+        for r in run {
+            survivors.push(r.index.to_u32())
+        }
+        survivors.sort()
+    }
+    let bytes: u64 = survivors.len() * 4u64 + 32u64 + query.len()
+    if ci < c.chunks.len() && c.ring > 0u64 {
+        let idx: u64 = c.chunks[ci].next % c.ring
+        if idx < c.chunks[ci].entries.len() {
+            c.bytes -= entry_bytes(c.chunks[ci].entries[idx])
+            c.chunks[ci].entries[idx] = CacheEntry { query: query.clone(), survivors: survivors }
+        } else {
+            c.chunks[ci].entries.push(CacheEntry { query: query.clone(), survivors: survivors })
+        }
+        c.bytes += bytes
+        c.chunks[ci].next += 1u64
+        c.stored += 1u64
+    }
+}
+
+/// `rank_chunk` restricted to `survivors` (ascending positions inside the
+/// chunk that starts at `from`): the run the whole-chunk rank gives, because
+/// every line the query could match is among the survivors.
+fn rank_survivors(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, survivors: [u32], exact: bool) -> Vec<fuzzy.Ranked> {
+    if survivors.len() == 0u64 {
+        return []
+    }
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
+    let slots: Vec<fuzzy.AnchorSlot> = anchor_slots(terms.view_of(), m.mode)
+    let rows: Vec<Row> = []
+    let i: u64 = 0u64
+    while i < survivors.len {
+        let gid: u64 = from + survivors[i].to_u64()
+        let line: [u8] = line_shadow_bytes(lines, gid)
+        if score_line(mut m, m.mode, terms.view_of(), slots.view_of(), line) is .Some(sc) {
+            // the survivor's position inside the chunk, like `rank_chunk` returns
+            rows.push(Row { index: survivors[i], score: score_i32(sc), len: line.len.to_u32() })
+        }
+        i += 1u64
+    }
+    sort_rows(mut rows)
+    let out: Vec<fuzzy.Ranked> = Vec.with_capacity<fuzzy.Ranked>(rows.len())
+    for r in rows.view_of() {
+        out.push(fuzzy.Ranked { index: r.index.to_u64(), score: r.score.to_i64() })
+    }
+    out
+}
+
+fn same_kind(a: fuzzy.TermKind, b: fuzzy.TermKind) -> bool {
+    match a {
+        .Fuzzy => b is .Fuzzy
+        .Exact => b is .Exact
+        .Boundary => b is .Boundary
+        .Prefix => b is .Prefix
+        .Suffix => b is .Suffix
+        .Whole => b is .Whole
+    }
+}
+
+/// Whether every byte of `t` from `from` on is an ASCII space (the only
+/// whitespace a term can contain, through `\ `).
+fn all_spaces_from(t: str, from: u64) -> bool {
+    let i: u64 = from
+    while i < t.len() {
+        if t.byte(i) != ' ' {
+            return false
+        }
+        i += 1u64
+    }
+    from < t.len()
+}
+
+/// Whether every line term `a` accepts is a term `b` accepts too, both read
+/// without their negation. The kinds must make `a` the stricter anchor and
+/// the needles must line up where the anchor compares them:
+///
+/// - fuzzy and substring (`'x`) terms match anywhere, so `a.text` only has
+///   to start with `b.text` (a fuzzy term is implied by every longer form);
+/// - `^x` terms compare at the start of the (left-trimmed) line, so `a.text`
+///   must start with `b.text` and be a prefix or whole-line term;
+/// - `x$` terms compare at the end of the (right-trimmed) line, so `a.text`
+///   must *end* with `b.text`; the one other case is `a.text` being `b.text`
+///   plus only spaces (`x\ $$` matches a subset of `x$$` lines, because the
+///   matcher trims the line's end for `x$$` but not for `x\ $$`);
+/// - `'x'` and `^x$` accept exactly their own text, so only an identical
+///   term implies them.
+fn hit_subset(a: fuzzy.Term, b: fuzzy.Term) -> bool {
+    if same_kind(a.kind, b.kind) && a.text == b.text {
+        return true
+    }
+    match b.kind {
+        .Fuzzy => std.text.starts_with(a.text, b.text)
+        .Exact => std.text.starts_with(a.text, b.text) && !(a.kind is .Fuzzy)
+        .Boundary => false
+        .Prefix => std.text.starts_with(a.text, b.text) && a.kind is .Prefix | .Whole
+        .Suffix => a.kind is .Suffix | .Whole && (std.text.ends_with(a.text, b.text) || all_spaces_from(a.text, b.text.len()))
+        .Whole => false
+    }
+}
+
+/// Whether a line that accepts term `n` certainly accepts term `o` as well.
+/// Negation must agree: for two negated terms the containment flips (a line
+/// that avoids the shorter needle avoids the longer one).
+fn term_implies(n: fuzzy.Term, o: fuzzy.Term) -> bool {
+    if n.negate != o.negate {
+        return false
+    }
+    if o.negate {
+        hit_subset(o, n)
+    } else {
+        hit_subset(n, o)
+    }
+}
+
+/// Whether every line `query` matches is guaranteed to be a line `base`
+/// matches. The queries are read with the same parser the matcher uses, so
+/// every form it supports is covered: `!` negation, `^`, `$`, `'exact`,
+/// `'boundary'`, `\ `, and the plain words of both query modes. All terms of
+/// a query must match (AND), so the guarantee holds when each term of `base`
+/// is implied by some term of `query`. Case folding is decided per term from
+/// the term's own text (`Smart` folds only needles without upper case), and
+/// the implying term's text starts with the implied one's, so it is never
+/// folded more loosely. Anything not proven here is a full scan.
+pub fn guarantees_subset(base: str, query: str, exact: bool) -> bool {
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let bt: Vec<fuzzy.Term> = fuzzy.parse_terms(base, mode)
+    let qt: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
+    for b in bt.view_of() {
+        let implied: bool = false
+        for t in qt.view_of() {
+            if !implied && term_implies(t, b) {
+                implied = true
+            }
+        }
+        if !implied {
+            return false
+        }
+    }
+    true
+}
+
+/// The committed query whose cached survivors are the fewest while still
+/// covering every match of `query` ("" when no remembered query provably
+/// does). Chunks that did not store that query fall back to a full scan.
+pub fn pick_base(history: [(str, u64)], query: str, exact: bool) -> str {
+    let best: str = ""
+    let best_count: u64 = 0u64
+    for h in history {
+        if (best.len() == 0u64 || h.1 < best_count) && guarantees_subset(h.0, query, exact) {
+            best = h.0.clone()
+            best_count = h.1
+        }
+    }
+    best
+}
+
+/// Records a committed query and its match count, keeping the newest `CACHE_ENTRIES`.
+pub fn history_push(mut history: Vec<(str, u64)>, query: str, count: u64) {
+    if history.len() >= CACHE_ENTRIES {
+        let i: u64 = 0u64
+        while i + 1u64 < history.len() {
+            history[i] = (history[i + 1u64].0.clone(), history[i + 1u64].1)
+            i += 1u64
+        }
+        history.truncate(history.len() - 1u64)
+    }
+    history.push((query.clone(), count))
+}
+
+/// `rank_chunks` with the survivor cache (step 3: one read lock and one
+/// write lock per generation — the workers rank with zero cache locking): a
+/// non-empty `base` first takes ONE lock and snapshots every full chunk's
+/// base survivors, so the workers serve from the local snapshot and scan
+/// everything else without ever touching the mutex; when the workers finish
+/// and the generation was not cancelled, ONE lock flushes the whole
+/// generation's stores together (the runs the workers handed back are the
+/// local accumulation). A cancelled generation flushes nothing at all — a
+/// chunk that was ranked to completion gets an entry only once the whole
+/// generation is known not to have been cancelled. The partial last chunk is
+/// never cached.
+pub fn rank_chunks_cached(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64, base: str, cache: std.sync.Mutex<SurvivorCache>) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
+    let n: u64 = lines_count(lines)
+    let end: u64 = if upto < n { upto } else { n }
+    let workers: u64 = rank_workers(chunks)
+    cache_sync(cache, end / chunk_lines, chunk_lines)
+    let cap: u64 = cache_cap(chunk_lines)
+    let full_chunks: u64 = end / chunk_lines
+    // one read lock, before any worker starts: the base survivors of every
+    // full chunk (served counted here, exactly as the per-chunk take did)
+    let serving: Vec<Option<Vec<u32>>> = if !base.is_empty() && full_chunks > 0u64 {
+        cache.with { mut c: SurvivorCache =>
+            let out: Vec<Option<Vec<u32>>> = Vec.filled<Option<Vec<u32>>>(full_chunks, .None)
+            let ci: u64 = 0u64
+            while ci < full_chunks {
+                match cache_take_locked(mut c, ci, base) {
+                    .Some(s) => out[ci] = .Some(s)
+                    .None => ()
+                }
+                ci += 1u64
+            }
+            out
+        }
+    } else {
+        Vec.filled<Option<Vec<u32>>>(full_chunks, .None)
+    }
+    let runs: Vec<ChunkRun> = std.tasks.for_n_bounded(chunks, workers, |c: u64| -> ChunkRun {
+        if std.tasks.scope_cancelled() {
+            return ChunkRun { run: [], groups: [] }
+        }
+        let from: u64 = c * chunk_lines
+        let count: u64 = if from + chunk_lines > end { end - from } else { chunk_lines }
+        let full: bool = from + chunk_lines <= end
+        let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+        // no lock: the survivors were snapshotted before the workers ran
+        let run: Vec<fuzzy.Ranked> = if full && c < full_chunks && serving[c] is .Some(survivors) {
+            rank_survivors(mut m, query, lines, from, survivors.view_of(), exact)
+        } else {
+            rank_chunk(mut m, query, lines, from, count, exact)
+        }
+        let groups: Vec<Group> = groups_of(run.view_of(), from, lines)
+        ChunkRun { run: run, groups: groups }
+    })
+    // one write lock, after the workers finish: the whole generation's
+    // stores flush together, and a cancelled generation stores nothing
+    if !std.tasks.scope_cancelled() {
+        cache.with { mut c: SurvivorCache =>
+            let ci: u64 = 0u64
+            while ci < runs.len() {
+                let from: u64 = ci * chunk_lines
+                if from + chunk_lines <= end && runs[ci].run.len() <= cap {
+                    cache_store_locked(mut c, ci, query, runs[ci].run.view_of(), cap, chunk_lines)
+                }
+                ci += 1u64
+            }
+        }
+    }
+    runs
+}
+
+/// One chunk's `rank_lines` output with its stretches (see `merge_into`).
+pub struct ChunkRun {
+    pub run: Vec<fuzzy.Ranked>
+    pub groups: Vec<Group>
+}
+
+/// `rank_chunks` as a fork body reports it: the runs and when the body ran
+/// (`std.perf.now_ns()` stamps, for the optional profile).
+pub struct ChunkRuns {
+    pub runs: Vec<ChunkRun>
+    pub start_ns: u64
+    pub end_ns: u64
+    /// The cache's running count of chunks served from survivors when the
+    /// body ended (the caller compares with the count before the fork).
+    pub served: u64
+}
+
+/// `rank_lines` on `count` shadow lines from global id `from` (limit 0).
+pub fn rank_chunk(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool) -> Vec<fuzzy.Ranked> {
+    let n: u64 = lines.sealed
+    if from >= n || count == 0u64 {
+        return []
+    }
+    let to: u64 = if from + count > n { n } else { from + count }
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
+    let rows: Vec<Row> = if terms.len() == 0u64 {
+        // rank_lines' empty-query behaviour: every line, score 0, so the
+        // order is (score, length, index): shorter lines first
+        let out: Vec<Row> = []
+        let gid: u64 = from
+        while gid < to {
+            out.push(Row { index: (gid - from).to_u32(), score: 0i32, len: line_len(lines, gid).to_u32() })
+            gid += 1u64
+        }
+        out
+    } else {
+        rank_rows(mut m, m.mode, terms.view_of(), lines, from, to)
+    }
+    sort_rows(mut rows)
+    let out: Vec<fuzzy.Ranked> = Vec.with_capacity<fuzzy.Ranked>(rows.len())
+    for r in rows.view_of() {
+        out.push(fuzzy.Ranked { index: r.index.to_u64(), score: r.score.to_i64() })
+    }
+    out
+}
+
+/// The gids of a `Scored` list, in order.
+pub fn ids_of(scored: [Scored]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(scored.len())
+    for s in scored {
+        out.push(s.gid)
+    }
+    out
+}
+
+/// The plain (unprefixed, unescaped) fuzzy terms of a query, the terms worth highlighting.
+pub fn plain_terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0u64
+    let going: bool = true
+    while going {
+        match fuzzy.next_query_token(query, at) {
+            .Some(t) => {
+                at = t.end
+                if !t.has_escape && term_is_plain(query, t.start, t.end) {
+                    out.push(query[t.start..t.end].clone())
+                }
+            }
+            .None => going = false
+        }
+    }
+    out
+}
+
+fn term_is_plain(query: str, from: u64, to: u64) -> bool {
+    if from >= to {
+        return false
+    }
+    let first: u8 = query.byte(from)
+    if first == '\'' || first == '^' || first == '!' || first == '$' {
+        return false
+    }
+    if query.byte(to - 1u64) == '$' {
+        return false
+    }
+    true
+}
+
+/// Matched byte positions for `line`: exact substrings in --exact mode, fuzzy positions otherwise.
+fn highlight_spots_mode(mut m: fuzzy.Matcher, query: str, line: str, exact: bool, case_mode: fuzzy.CaseMode) -> Vec<u64> {
+    if !exact {
+        return highlight_spots(mut m, query, line)
+    }
+    let spots: Vec<u64> = []
+    let terms: Vec<str> = plain_terms(query)
+    for t in terms.view_of() {
+        let fold: fuzzy.CaseFold = fuzzy.fold_of(case_mode, t)
+        let slot: fuzzy.AnchorSlot = fuzzy.AnchorSlot.new(t, fold)
+        match m.anchored_span(slot, line, .Exact) {
+            .Some(sp) => {
+                for p in sp.start..sp.end {
+                    spots.push(p)
+                }
+            }
+            .None => ()
+        }
+    }
+    spots.sort()
+    dedupe_u64(spots)
+}
+
+/// Sorted, deduped matched byte positions in `line` for the query's plain terms.
+pub fn highlight_spots(mut m: fuzzy.Matcher, query: str, line: str) -> Vec<u64> {
+    let spots: Vec<u64> = []
+    let terms: Vec<str> = plain_terms(query)
+    for t in terms.view_of() {
+        match m.match_indices(t, line) {
+            .Some(mt) => {
+                for p in mt.positions.view_of() {
+                    spots.push(p)
+                }
+            }
+            .None => ()
+        }
+    }
+    spots.sort()
+    dedupe_u64(spots)
+}
+
+pub fn dedupe_u64(v: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let seen: bool = false
+    let prev: u64 = 0u64
+    for x in v.view_of() {
+        if !seen || x != prev {
+            out.push(x)
+        }
+        prev = x
+        seen = true
+    }
+    out
+}
+
+/// Merges matched byte positions into whole-char highlight spans.
+pub fn highlight_runs(spots: [u64], line: str) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    let n: u64 = line.len()
+    let have: bool = false
+    let mfrom: u64 = 0u64
+    let mto: u64 = 0u64
+    for i in 0..spots.len() {
+        let p: u64 = spots[i]
+        if p >= n {
+            continue
+        }
+        let from: u64 = line.floor_char_boundary(p)
+        let to: u64 = char_end(line, from)
+        if have && from <= mto {
+            if to > mto {
+                mto = to
+            }
+        } else {
+            if have {
+                runs.push(Run { from: mfrom, to: mto })
+            }
+            mfrom = from
+            mto = to
+            have = true
+        }
+    }
+    if have {
+        runs.push(Run { from: mfrom, to: mto })
+    }
+    runs
+}
+
+pub fn char_end(s: str, from: u64) -> u64 {
+    let q: u64 = from + 1u64
+    while q < s.len() && !s.is_char_boundary(q) {
+        q += 1u64
+    }
+    q
+}
+
+/// Drops the last char (one full UTF-8 scalar) of the query.
+pub fn drop_last_char(q: str) -> str {
+    let n: u64 = q.len()
+    if n == 0u64 {
+        return ""
+    }
+    let cut: u64 = std.text.char_start_before(q, n)
+    q[0u64..cut].clone()
+}
+
+/// Readline-style ctrl-w: drops trailing whitespace, then the word before it.
+pub fn drop_last_word(q: str) -> str {
+    let end: u64 = q.len()
+    while end > 0u64 {
+        let start: u64 = std.text.char_start_before(q, end)
+        if is_ws_scalar(std.text.scalar_at(q, start)) {
+            end = start
+        } else {
+            break
+        }
+    }
+    while end > 0u64 {
+        let start: u64 = std.text.char_start_before(q, end)
+        if !is_ws_scalar(std.text.scalar_at(q, start)) {
+            end = start
+        } else {
+            break
+        }
+    }
+    q[0u64..end].clone()
+}
+
+fn is_ws_scalar(c: u32) -> bool {
+    c == ' ' || c == '\t'
+}

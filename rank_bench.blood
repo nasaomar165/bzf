@@ -1,0 +1,185 @@
+namespace bzf.bench
+
+/// Single-threaded breakdown of one keystroke's work on a corpus: rank the
+/// whole input at once, rank fixed-size chunks instead, merge the chunk runs,
+/// and project gids. Build: `blood build bzf.bench.main -o rank_bench`.
+///
+///   rank_bench CORPUS QUERY [CHUNK_LINES]
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    if args.len() < 2u64 {
+        std.sys.Stdio.eprintln("usage: rank_bench CORPUS QUERY [CHUNK_LINES]")
+        return 2u8
+    }
+    let data: Vec<u8> = match try std.sys.Fs.read(args[0]) {
+        .Ok(d) => d
+        .Err(_) => {
+            std.sys.Stdio.eprintln("rank_bench: cannot read ${args[0]}")
+            return 2u8
+        }
+    }
+    let query: str = if args.len() > 1u64 { args[1] } else { "" }
+    let chunk: u64 = if args.len() > 2u64 { std.num.parse_u64(args[2]) ?? 4096u64 } else { 4096u64 }
+    let lines: bzf.Lines = bzf.split_lines_bytes(move data)
+    let n: u64 = bzf.lines_count(lines)
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+
+    // warm up (page in the text, grow the matcher scratch)
+    let _ : Vec<bzf.Scored> = bzf.rank_scored(mut m, query, lines, 0u64, n, false)
+
+    let t0: u64 = std.perf.now_ns()
+    let whole: Vec<bzf.Scored> = bzf.rank_scored(mut m, query, lines, 0u64, n, false)
+    let t1: u64 = std.perf.now_ns()
+
+    let runs: Vec<Vec<bzf.Scored>> = []
+    let from: u64 = 0u64
+    let t2: u64 = std.perf.now_ns()
+    while from < n {
+        let count: u64 = if from + chunk > n { n - from } else { chunk }
+        runs.push(bzf.rank_scored(mut m, query, lines, from, count, false))
+        from += chunk
+    }
+    let t3: u64 = std.perf.now_ns()
+    let nruns: u64 = runs.len()
+    let merged: Vec<bzf.Scored> = merge_tree(runs)
+    let t4: u64 = std.perf.now_ns()
+    let _ids: Vec<u32> = bzf.ids_of(whole.view_of())
+    let t5: u64 = std.perf.now_ns()
+    let same: bool = merged.len() == whole.len()
+    let i: u64 = 0u64
+    let equal: bool = same
+    while equal && i < whole.len() {
+        if whole[i].gid != merged[i].gid || whole[i].score != merged[i].score {
+            equal = false
+        }
+        i += 1u64
+    }
+    // parallel: the same ranking on the task pool, five times
+    // nested2: like the UI exactly: the fork returns the chunk runs, this
+    // thread merges them into reused buffers while the previous runs and the
+    // committed result are still alive
+    let ui_rank_ms: f64 = 0.0
+    let ui_merge_ms: f64 = 0.0
+    provide { std.tasks.PoolTasks } {
+        let spare_ranked: Vec<bzf.Scored> = []
+        let spare_ids: Vec<u32> = []
+        let prev_runs: Vec<bzf.ChunkRun> = []
+        let tn: u64 = std.perf.now_ns()
+        let jn: u64 = 0u64
+        while jn < 5u64 {
+            let ta: u64 = std.perf.now_ns()
+            scope {
+                let t = fork { bzf.rank_chunks(lines, query, false, .Smart, n, chunk, bzf.chunk_count(n, chunk)) }
+                while !std.tasks.Task.is_finished(t) {
+                    let cancelled: bool = try { std.tasks.sleep(std.time.nanos(500000u64))?; false } catch { std.tasks.Cancelled { .. } => true }
+                    if cancelled {
+                        break
+                    }
+                }
+                match std.tasks.Task.join(move t) {
+                    .Ok(runs) => {
+                        ui_rank_ms = (std.perf.now_ns() - ta).to_f64() / 1000000.0
+                        let tb: u64 = std.perf.now_ns()
+                        let _mt: bzf.MergeTimes = bzf.merge_into(move runs, lines, chunk, mut spare_ranked, mut spare_ids)
+                        ui_merge_ms = (std.perf.now_ns() - tb).to_f64() / 1000000.0
+                    }
+                    .Err(_) => ()
+                }
+            }
+            jn += 1u64
+        }
+        let _ : u64 = prev_runs.len() + spare_ids.len()
+        let _ : f64 = (std.perf.now_ns() - tn).to_f64() / 5000000.0
+    }
+    let par_ms: f64 = 0.0
+    let par_rank_ms: f64 = 0.0
+    let par_merge_ms: f64 = 0.0
+    let nested_ms: f64 = 0.0
+    let nested_merge_ms: f64 = 0.0
+    let nested_rank_ms: f64 = 0.0
+    provide { std.tasks.PoolTasks } {
+        // nested like the UI: the ranking runs inside a fork of its own scope
+        // while this thread sleeps in short slices (the UI's keyboard polls)
+        let tn: u64 = std.perf.now_ns()
+        let jn: u64 = 0u64
+        while jn < 5u64 {
+            scope {
+                let t = fork { bzf.rank_parallel(lines, query, false, .Smart, n, chunk) }
+                while !std.tasks.Task.is_finished(t) {
+                    let cancelled: bool = try { std.tasks.sleep(std.time.nanos(500000u64))?; false } catch { std.tasks.Cancelled { .. } => true }
+                    if cancelled {
+                        break
+                    }
+                }
+                match std.tasks.Task.join(move t) {
+                    .Ok(r) => {
+                        nested_rank_ms = r.rank_ns.to_f64() / 1000000.0
+                        nested_merge_ms = r.merge_ns.to_f64() / 1000000.0
+                    }
+                    .Err(_) => ()
+                }
+            }
+            jn += 1u64
+        }
+        nested_ms = (std.perf.now_ns() - tn).to_f64() / 5000000.0
+        let t8: u64 = std.perf.now_ns()
+        let j: u64 = 0u64
+        while j < 5u64 {
+            let par: bzf.RankResult = bzf.rank_parallel(lines, query, false, .Smart, n, chunk)
+            par_rank_ms = par.rank_ns.to_f64() / 1000000.0
+            par_merge_ms = par.merge_ns.to_f64() / 1000000.0
+            if par.ids.len() != whole.len() {
+                std.sys.Stdio.eprintln("parallel result length mismatch")
+            }
+            j += 1u64
+        }
+        let t9: u64 = std.perf.now_ns()
+        par_ms = (t9 - t8).to_f64() / 5000000.0
+    }
+    // allocation effect: a further whole-input rank while `whole` and `merged` are alive
+    let t6: u64 = std.perf.now_ns()
+    let again: Vec<bzf.Scored> = bzf.rank_scored(mut m, query, lines, 0u64, n, false)
+    let t7: u64 = std.perf.now_ns()
+    let _ : u64 = again.len()
+    // how many (score, len) stretches the merge has to place
+    let ngroups: u64 = 0u64
+    provide { std.tasks.PoolTasks } {
+        let runs_l: Vec<bzf.ChunkRun> = bzf.rank_chunks(lines, query, false, .Smart, n, chunk, bzf.chunk_count(n, chunk))
+        for r in runs_l.view_of() {
+            ngroups += r.groups.len()
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("merge_groups=${ngroups}\n")
+    out.push_str("rank_parallel_ms=${par_ms} (avg of 5; rank ${par_rank_ms} merge ${par_merge_ms})\n")
+    out.push_str("rank_ui_shape_ms: rank ${ui_rank_ms} merge ${ui_merge_ms}\n")
+    out.push_str("rank_nested_ms=${nested_ms} (avg of 5; rank ${nested_rank_ms} merge ${nested_merge_ms})\n")
+    out.push_str("rank_whole_again_ms=${((t7 - t6).to_f64() / 1000000.0)}\n")
+    out.push_str("lines=${n} query='${query}' chunk=${chunk} chunks=${nruns} matches=${whole.len()}\n")
+    out.push_str("rank_whole_ms=${((t1 - t0).to_f64() / 1000000.0)}\n")
+    out.push_str("rank_chunks_ms=${((t3 - t2).to_f64() / 1000000.0)}\n")
+    out.push_str("merge_chunks_ms=${((t4 - t3).to_f64() / 1000000.0)}\n")
+    out.push_str("ids_ms=${((t5 - t4).to_f64() / 1000000.0)}\n")
+    out.push_str("merge_equals_whole=${equal}\n")
+    std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("rank_bench: cannot write to stdout") }
+    if equal { 0u8 } else { 1u8 }
+}
+
+/// Merges already-ordered runs pairwise (a balanced tree), identical to
+/// ranking everything at once.
+pub fn merge_tree(move runs: Vec<Vec<bzf.Scored>>) -> Vec<bzf.Scored> {
+    let level: Vec<Vec<bzf.Scored>> = runs
+    while level.len() > 1u64 {
+        let next: Vec<Vec<bzf.Scored>> = []
+        let i: u64 = 0u64
+        while i + 1u64 < level.len() {
+            next.push(bzf.merge_scored(level[i].view_of(), level[i + 1u64].view_of()))
+            i += 2u64
+        }
+        if i < level.len() {
+            next.push(level[i].clone())
+        }
+        level = next
+    }
+    if level.len() == 1u64 { level[0u64].clone() } else { [] }
+}
