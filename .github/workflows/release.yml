@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,14 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify tag matches package.blood version
+      - name: Resolve release tag
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
-          grep -Eq "version:[[:space:]]*\"${ver}\"" package.blood || {
-            echo "Tag ${GITHUB_REF_NAME} does not match version in package.blood" >&2
+          ver=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*"([^"]+)".*/\1/p' package.blood)
+          test -n "${ver}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version ${ver} in package.blood" >&2
             exit 1
-          }
+          fi
+          echo "TAG=v${ver}" >> "$GITHUB_ENV"
 
       - name: Install Clang and LLD
         run: sudo apt-get update && sudo apt-get install -y clang lld
@@ -60,7 +63,7 @@ jobs:
       - name: Verify binary version, behavior, and glibc floor
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${TAG#v}"
           got_ver=$(./bzf --version)
           test "${got_ver}" = "bzf ${ver}" || {
             echo "Expected 'bzf ${ver}', got '${got_ver}'" >&2
@@ -83,12 +86,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${TAG#v}"
           pkg="bzf-${ver}-linux-x86_64"
           mkdir -p "dist/${pkg}"
           cp bzf README.md LICENSE "dist/${pkg}/"
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           (cd dist && sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "${GITHUB_REF_NAME}" "dist/${pkg}.tar.gz" dist/SHA256SUMS.txt \
-            --title "bzf ${GITHUB_REF_NAME}" \
+          gh release create "${TAG}" --target "${GITHUB_SHA}" "dist/${pkg}.tar.gz" dist/SHA256SUMS.txt \
+            --title "bzf ${TAG}" \
             --generate-notes
