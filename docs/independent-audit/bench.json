@@ -1,0 +1,3103 @@
+{
+  "cells": [
+    {
+      "group": "cold",
+      "metric": "binary size",
+      "corpus": "-",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        1165408
+      ],
+      "median": 1165408,
+      "min": 1165408,
+      "max": 1165408,
+      "unit": "bytes",
+      "notes": "ELF as shipped"
+    },
+    {
+      "group": "cold",
+      "metric": "binary size",
+      "corpus": "-",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        5791904
+      ],
+      "median": 5791904,
+      "min": 5791904,
+      "max": 5791904,
+      "unit": "bytes",
+      "notes": "ELF as shipped"
+    },
+    {
+      "group": "cold",
+      "metric": "cold start --version",
+      "corpus": "-",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        0.636647,
+        0.656526,
+        0.942651,
+        0.95567,
+        0.619456,
+        0.494667,
+        0.716781,
+        0.631848,
+        0.51562,
+        0.808929
+      ],
+      "median": 0.6465865,
+      "min": 0.494667,
+      "max": 0.95567,
+      "unit": "ms"
+    },
+    {
+      "group": "cold",
+      "metric": "cold start --version",
+      "corpus": "-",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        2.201751,
+        1.998904,
+        1.968793,
+        1.634706,
+        1.561117,
+        1.265805,
+        1.664183,
+        1.524951,
+        1.338335,
+        1.455588
+      ],
+      "median": 1.5979115,
+      "min": 1.265805,
+      "max": 2.201751,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "",
+      "tool": "bzf",
+      "samples": [
+        125.12264200000001,
+        151.511932,
+        160.63268,
+        148.52700399999998,
+        159.805489
+      ],
+      "median": 151.511932,
+      "min": 125.12264200000001,
+      "max": 160.63268,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "",
+      "tool": "bzf",
+      "samples": [
+        140244,
+        140072,
+        139672,
+        138996,
+        139136
+      ],
+      "median": 139672,
+      "min": 138996,
+      "max": 140244,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "",
+      "tool": "fzf",
+      "samples": [
+        608.338174,
+        612.6138500000001,
+        629.532516,
+        648.0039850000001,
+        639.81973
+      ],
+      "median": 629.532516,
+      "min": 608.338174,
+      "max": 648.0039850000001,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "",
+      "tool": "fzf",
+      "samples": [
+        133188,
+        137336,
+        135452,
+        135280,
+        137348
+      ],
+      "median": 135452,
+      "min": 133188,
+      "max": 137348,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        254.06860999999998,
+        230.679521,
+        224.17456199999998,
+        221.203863,
+        215.845404
+      ],
+      "median": 224.17456199999998,
+      "min": 215.845404,
+      "max": 254.06860999999998,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        139496,
+        140232,
+        139992,
+        138832,
+        138184
+      ],
+      "median": 139496,
+      "min": 138184,
+      "max": 140232,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        967.303599,
+        963.266111,
+        949.998958,
+        963.907395,
+        953.44772
+      ],
+      "median": 963.266111,
+      "min": 949.998958,
+      "max": 967.303599,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        264760,
+        268768,
+        272844,
+        262752,
+        266720
+      ],
+      "median": 266720,
+      "min": 262752,
+      "max": 272844,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "leaeera",
+      "tool": "bzf",
+      "samples": [
+        138.488382,
+        115.28894700000001,
+        113.040845,
+        115.49235800000001,
+        115.276375
+      ],
+      "median": 115.28894700000001,
+      "min": 113.040845,
+      "max": 138.488382,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "leaeera",
+      "tool": "bzf",
+      "samples": [
+        61340,
+        61432,
+        61312,
+        62456,
+        62780
+      ],
+      "median": 61432,
+      "min": 61312,
+      "max": 62780,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "leaeera",
+      "tool": "fzf",
+      "samples": [
+        315.39797699999997,
+        320.757786,
+        309.821204,
+        311.577564,
+        335.961607
+      ],
+      "median": 315.39797699999997,
+      "min": 309.821204,
+      "max": 335.961607,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "leaeera",
+      "tool": "fzf",
+      "samples": [
+        139296,
+        141356,
+        141372,
+        139312,
+        137280
+      ],
+      "median": 139312,
+      "min": 137280,
+      "max": 141372,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "'main",
+      "tool": "bzf",
+      "samples": [
+        113.701994,
+        113.579676,
+        118.60185299999999,
+        120.44179600000001,
+        113.305497
+      ],
+      "median": 113.701994,
+      "min": 113.305497,
+      "max": 120.44179600000001,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "'main",
+      "tool": "bzf",
+      "samples": [
+        62260,
+        62408,
+        62728,
+        62240,
+        62372
+      ],
+      "median": 62372,
+      "min": 62240,
+      "max": 62728,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "'main",
+      "tool": "fzf",
+      "samples": [
+        366.820092,
+        363.38469499999997,
+        377.401526,
+        361.26473999999996,
+        356.210658
+      ],
+      "median": 363.38469499999997,
+      "min": 356.210658,
+      "max": 377.401526,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "'main",
+      "tool": "fzf",
+      "samples": [
+        147600,
+        147544,
+        145600,
+        141484,
+        137280
+      ],
+      "median": 145600,
+      "min": 137280,
+      "max": 147600,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "src lib !test",
+      "tool": "bzf",
+      "samples": [
+        183.40413999999998,
+        204.378197,
+        181.933449,
+        181.311331,
+        181.442285
+      ],
+      "median": 181.933449,
+      "min": 181.311331,
+      "max": 204.378197,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "src lib !test",
+      "tool": "bzf",
+      "samples": [
+        62488,
+        62540,
+        62396,
+        63148,
+        62768
+      ],
+      "median": 62540,
+      "min": 62396,
+      "max": 63148,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "src lib !test",
+      "tool": "fzf",
+      "samples": [
+        868.417407,
+        888.457761,
+        849.165585,
+        824.372685,
+        821.655824
+      ],
+      "median": 849.165585,
+      "min": 821.655824,
+      "max": 888.457761,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "src lib !test",
+      "tool": "fzf",
+      "samples": [
+        141656,
+        153996,
+        156112,
+        151976,
+        156236
+      ],
+      "median": 153996,
+      "min": 141656,
+      "max": 156236,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "bzf",
+      "samples": [
+        90.858043,
+        89.434817,
+        87.177285,
+        87.385317,
+        85.158625
+      ],
+      "median": 87.385317,
+      "min": 85.158625,
+      "max": 90.858043,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "bzf",
+      "samples": [
+        54692,
+        54732,
+        54840,
+        54732,
+        54896
+      ],
+      "median": 54732,
+      "min": 54692,
+      "max": 54896,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'paths-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "fzf",
+      "samples": [
+        143.91858599999998,
+        149.420258,
+        151.890142,
+        160.911314,
+        145.528512
+      ],
+      "median": 149.420258,
+      "min": 143.91858599999998,
+      "max": 160.911314,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'paths-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "fzf",
+      "samples": [
+        118580,
+        120640,
+        120624,
+        118528,
+        120604
+      ],
+      "median": 120604,
+      "min": 118528,
+      "max": 120640,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "",
+      "tool": "bzf",
+      "samples": [
+        62.301772,
+        80.74470000000001,
+        87.226083,
+        79.516845,
+        85.73191
+      ],
+      "median": 80.74470000000001,
+      "min": 62.301772,
+      "max": 87.226083,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "",
+      "tool": "bzf",
+      "samples": [
+        58312,
+        58344,
+        58348,
+        58400,
+        58232
+      ],
+      "median": 58344,
+      "min": 58232,
+      "max": 58400,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "",
+      "tool": "fzf",
+      "samples": [
+        549.4693120000001,
+        584.616499,
+        588.157196,
+        581.827419,
+        580.5803430000001
+      ],
+      "median": 581.827419,
+      "min": 549.4693120000001,
+      "max": 588.157196,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "",
+      "tool": "fzf",
+      "samples": [
+        112584,
+        114616,
+        112636,
+        112584,
+        112624
+      ],
+      "median": 112624,
+      "min": 112584,
+      "max": 114616,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        130.495403,
+        123.336349,
+        129.618489,
+        133.127221,
+        129.688572
+      ],
+      "median": 129.688572,
+      "min": 123.336349,
+      "max": 133.127221,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        64004,
+        64148,
+        64096,
+        64000,
+        64248
+      ],
+      "median": 64096,
+      "min": 64000,
+      "max": 64248,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        648.139759,
+        658.306602,
+        662.496436,
+        657.043959,
+        666.622353
+      ],
+      "median": 658.306602,
+      "min": 648.139759,
+      "max": 666.622353,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        215516,
+        225732,
+        211376,
+        215352,
+        213424
+      ],
+      "median": 215352,
+      "min": 211376,
+      "max": 225732,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "leaeera",
+      "tool": "bzf",
+      "samples": [
+        74.130803,
+        58.493203,
+        58.591122000000006,
+        58.512113,
+        58.654841
+      ],
+      "median": 58.591122000000006,
+      "min": 58.493203,
+      "max": 74.130803,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "leaeera",
+      "tool": "bzf",
+      "samples": [
+        31600,
+        31684,
+        31588,
+        31692,
+        31596
+      ],
+      "median": 31600,
+      "min": 31588,
+      "max": 31692,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "leaeera",
+      "tool": "fzf",
+      "samples": [
+        102.161345,
+        113.28147299999999,
+        104.536243,
+        109.78589,
+        108.35080599999999
+      ],
+      "median": 108.35080599999999,
+      "min": 102.161345,
+      "max": 113.28147299999999,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "leaeera",
+      "tool": "fzf",
+      "samples": [
+        95872,
+        98000,
+        95904,
+        98072,
+        98064
+      ],
+      "median": 98000,
+      "min": 95872,
+      "max": 98072,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "'main",
+      "tool": "bzf",
+      "samples": [
+        68.849052,
+        68.764603,
+        68.902429,
+        68.93858,
+        68.874455
+      ],
+      "median": 68.874455,
+      "min": 68.764603,
+      "max": 68.93858,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "'main",
+      "tool": "bzf",
+      "samples": [
+        31712,
+        31700,
+        31704,
+        31568,
+        31588
+      ],
+      "median": 31700,
+      "min": 31568,
+      "max": 31712,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "'main",
+      "tool": "fzf",
+      "samples": [
+        102.77612699999999,
+        109.433539,
+        145.320452,
+        97.083569,
+        133.035183
+      ],
+      "median": 109.433539,
+      "min": 97.083569,
+      "max": 145.320452,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "'main",
+      "tool": "fzf",
+      "samples": [
+        95916,
+        97880,
+        98000,
+        95880,
+        95904
+      ],
+      "median": 95916,
+      "min": 95880,
+      "max": 98000,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "lima echo !z",
+      "tool": "bzf",
+      "samples": [
+        66.727795,
+        66.874203,
+        71.088686,
+        66.843104,
+        66.877597
+      ],
+      "median": 66.874203,
+      "min": 66.727795,
+      "max": 71.088686,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "lima echo !z",
+      "tool": "bzf",
+      "samples": [
+        31672,
+        31696,
+        31612,
+        31696,
+        31696
+      ],
+      "median": 31696,
+      "min": 31612,
+      "max": 31696,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "lima echo !z",
+      "tool": "fzf",
+      "samples": [
+        175.540097,
+        185.396403,
+        205.18219200000001,
+        200.91336800000002,
+        183.177584
+      ],
+      "median": 185.396403,
+      "min": 175.540097,
+      "max": 205.18219200000001,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "lima echo !z",
+      "tool": "fzf",
+      "samples": [
+        104348,
+        104228,
+        104280,
+        104312,
+        102256
+      ],
+      "median": 104280,
+      "min": 102256,
+      "max": 104348,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "bzf",
+      "samples": [
+        56.571115,
+        54.624074,
+        54.632104,
+        54.586535,
+        70.175336
+      ],
+      "median": 54.632104,
+      "min": 54.586535,
+      "max": 70.175336,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "bzf",
+      "samples": [
+        31608,
+        31580,
+        31700,
+        31644,
+        31816
+      ],
+      "median": 31644,
+      "min": 31580,
+      "max": 31816,
+      "unit": "KB"
+    },
+    {
+      "group": "filter",
+      "metric": "wall",
+      "corpus": "'words-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "fzf",
+      "samples": [
+        95.981224,
+        98.441084,
+        100.82048999999999,
+        96.924346,
+        103.792076
+      ],
+      "median": 98.441084,
+      "min": 95.981224,
+      "max": 103.792076,
+      "unit": "ms"
+    },
+    {
+      "group": "filter",
+      "metric": "ru_maxrss",
+      "corpus": "'words-1M'",
+      "query": "zzzzzzzzz",
+      "tool": "fzf",
+      "samples": [
+        95960,
+        95956,
+        98072,
+        96004,
+        95928
+      ],
+      "median": 95960,
+      "min": 95928,
+      "max": 98072,
+      "unit": "KB"
+    },
+    {
+      "group": "interactive",
+      "metric": "first draw",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        470.472897,
+        519.328218,
+        397.727789,
+        404.569791,
+        397.643358
+      ],
+      "median": 404.569791,
+      "min": 397.643358,
+      "max": 519.328218,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "full load (N/N + quiet)",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        660.896358,
+        690.685755,
+        566.512194,
+        563.2287299999999,
+        560.881422
+      ],
+      "median": 566.512194,
+      "min": 560.881422,
+      "max": 690.685755,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "VmHWM after load",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        31788.0,
+        31948.0,
+        31952.0,
+        31820.0,
+        31836.0
+      ],
+      "median": 31836.0,
+      "min": 31788.0,
+      "max": 31952.0,
+      "unit": "KB"
+    },
+    {
+      "group": "interactive",
+      "metric": "ESC exit latency",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        27.03378600000006,
+        26.932737999999958,
+        26.633333000000036,
+        26.765461999999964,
+        26.960512000000048
+      ],
+      "median": 26.932737999999958,
+      "min": 26.633333000000036,
+      "max": 27.03378600000006,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "interactive",
+      "metric": "first draw",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        458.422083,
+        327.812853,
+        336.819749,
+        266.89680599999997,
+        365.161971
+      ],
+      "median": 336.819749,
+      "min": 266.89680599999997,
+      "max": 458.422083,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "full load (N/N + quiet)",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        755.646482,
+        672.104963,
+        668.8542560000001,
+        674.044446,
+        653.867451
+      ],
+      "median": 672.104963,
+      "min": 653.867451,
+      "max": 755.646482,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "VmHWM after load",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        97648.0,
+        97464.0,
+        97728.0,
+        97660.0,
+        97896.0
+      ],
+      "median": 97660.0,
+      "min": 97464.0,
+      "max": 97896.0,
+      "unit": "KB"
+    },
+    {
+      "group": "interactive",
+      "metric": "ESC exit latency",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        103.380193,
+        103.184245,
+        103.27485199999997,
+        103.39736300000001,
+        103.11218300000003
+      ],
+      "median": 103.27485199999997,
+      "min": 103.11218300000003,
+      "max": 103.39736300000001,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "interactive",
+      "metric": "first draw",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        1932.875897,
+        1901.660665,
+        1852.2425520000002,
+        164.585015,
+        1874.828713
+      ],
+      "median": 1874.828713,
+      "min": 164.585015,
+      "max": 1932.875897,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "full load (N/N + quiet)",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        2097.514106,
+        2064.050679,
+        2015.1608350000001,
+        2157.9419789999997,
+        2035.5336209999998
+      ],
+      "median": 2064.050679,
+      "min": 2015.1608350000001,
+      "max": 2157.9419789999997,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "VmHWM after load",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        55024.0,
+        55176.0,
+        55176.0,
+        55072.0,
+        55100.0
+      ],
+      "median": 55100.0,
+      "min": 55024.0,
+      "max": 55176.0,
+      "unit": "KB"
+    },
+    {
+      "group": "interactive",
+      "metric": "ESC exit latency",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        27.775652999999956,
+        28.002953999999747,
+        27.834721000000062,
+        27.845119000000196,
+        28.060627000000338
+      ],
+      "median": 27.845119000000196,
+      "min": 27.775652999999956,
+      "max": 28.060627000000338,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "interactive",
+      "metric": "first draw",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        1922.003398,
+        1405.3789960000001,
+        1423.669067,
+        1804.066833,
+        1421.053342
+      ],
+      "median": 1423.669067,
+      "min": 1405.3789960000001,
+      "max": 1922.003398,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "full load (N/N + quiet)",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        2271.394906,
+        2167.773517,
+        2177.940908,
+        2077.683634,
+        2164.6573980000003
+      ],
+      "median": 2167.773517,
+      "min": 2077.683634,
+      "max": 2271.394906,
+      "unit": "ms"
+    },
+    {
+      "group": "interactive",
+      "metric": "VmHWM after load",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        120472.0,
+        120400.0,
+        120448.0,
+        120572.0,
+        120452.0
+      ],
+      "median": 120452.0,
+      "min": 120400.0,
+      "max": 120572.0,
+      "unit": "KB"
+    },
+    {
+      "group": "interactive",
+      "metric": "ESC exit latency",
+      "corpus": "paths-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        103.811082,
+        103.53993799999995,
+        103.762095,
+        103.431418,
+        103.80979600000018
+      ],
+      "median": 103.762095,
+      "min": 103.431418,
+      "max": 103.811082,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'l'",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        33.31062200000001,
+        33.51591099999995,
+        36.765240000000034,
+        33.350740000000044,
+        33.098348
+      ],
+      "median": 33.350740000000044,
+      "min": 33.098348,
+      "max": 36.765240000000034,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'le'",
+      "corpus": "words-1M",
+      "query": "le",
+      "tool": "bzf",
+      "samples": [
+        33.296970000000094,
+        33.83314800000004,
+        37.951609000000055,
+        32.243282000000036,
+        32.65692799999997
+      ],
+      "median": 33.296970000000094,
+      "min": 32.243282000000036,
+      "max": 37.951609000000055,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'lea'",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "bzf",
+      "samples": [
+        31.688735000000023,
+        32.40035400000008,
+        35.71430199999992,
+        40.69384999999992,
+        42.413115000000005
+      ],
+      "median": 35.71430199999992,
+      "min": 31.688735000000023,
+      "max": 42.413115000000005,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leae'",
+      "corpus": "words-1M",
+      "query": "leae",
+      "tool": "bzf",
+      "samples": [
+        38.60526200000003,
+        32.049820000000004,
+        35.27041500000006,
+        31.17646400000007,
+        32.79918100000001
+      ],
+      "median": 32.79918100000001,
+      "min": 31.17646400000007,
+      "max": 38.60526200000003,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaee'",
+      "corpus": "words-1M",
+      "query": "leaee",
+      "tool": "bzf",
+      "samples": [
+        14.31520399999997,
+        14.110298999999937,
+        15.828465999999985,
+        14.139252999999963,
+        14.128079000000016
+      ],
+      "median": 14.139252999999963,
+      "min": 14.110298999999937,
+      "max": 15.828465999999985,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaeer'",
+      "corpus": "words-1M",
+      "query": "leaeer",
+      "tool": "bzf",
+      "samples": [
+        6.187807999999961,
+        5.628602000000038,
+        5.870354999999883,
+        5.698406000000045,
+        6.296707000000068
+      ],
+      "median": 5.870354999999883,
+      "min": 5.628602000000038,
+      "max": 6.296707000000068,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaeera'",
+      "corpus": "words-1M",
+      "query": "leaeera",
+      "tool": "bzf",
+      "samples": [
+        2.5134570000000522,
+        3.1272730000000415,
+        3.515429999999986,
+        2.7269369999998183,
+        3.146384999999974
+      ],
+      "median": 3.1272730000000415,
+      "min": 2.5134570000000522,
+      "max": 3.515429999999986,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after load",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        31876.0,
+        31836.0,
+        31844.0,
+        31880.0,
+        31832.0
+      ],
+      "median": 31844.0,
+      "min": 31832.0,
+      "max": 31880.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after typing",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        84960.0,
+        85048.0,
+        86168.0,
+        82588.0,
+        83128.0
+      ],
+      "median": 84960.0,
+      "min": 82588.0,
+      "max": 86168.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'l'",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        104.258568,
+        104.04305400000003,
+        82.02430199999999,
+        98.775477,
+        105.79734299999998
+      ],
+      "median": 104.04305400000003,
+      "min": 82.02430199999999,
+      "max": 105.79734299999998,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'le'",
+      "corpus": "words-1M",
+      "query": "le",
+      "tool": "fzf",
+      "samples": [
+        114.80368200000002,
+        102.47240600000008,
+        114.59626499999997,
+        117.77667699999994,
+        113.820641
+      ],
+      "median": 114.59626499999997,
+      "min": 102.47240600000008,
+      "max": 117.77667699999994,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'lea'",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "fzf",
+      "samples": [
+        101.24088900000005,
+        95.9862199999999,
+        97.97414000000005,
+        103.39726000000005,
+        95.9595849999999
+      ],
+      "median": 97.97414000000005,
+      "min": 95.9595849999999,
+      "max": 103.39726000000005,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leae'",
+      "corpus": "words-1M",
+      "query": "leae",
+      "tool": "fzf",
+      "samples": [
+        164.4270619999999,
+        176.29527499999998,
+        165.91471099999987,
+        152.07537599999998,
+        159.63437999999996
+      ],
+      "median": 164.4270619999999,
+      "min": 152.07537599999998,
+      "max": 176.29527499999998,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaee'",
+      "corpus": "words-1M",
+      "query": "leaee",
+      "tool": "fzf",
+      "samples": [
+        40.923241,
+        78.33700599999993,
+        40.207064000000074,
+        40.54562600000011,
+        44.37538100000005
+      ],
+      "median": 40.923241,
+      "min": 40.207064000000074,
+      "max": 78.33700599999993,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaeer'",
+      "corpus": "words-1M",
+      "query": "leaeer",
+      "tool": "fzf",
+      "samples": [
+        18.1828289999999,
+        30.603865000000006,
+        18.092656999999956,
+        18.12880700000008,
+        19.443618000000164
+      ],
+      "median": 18.1828289999999,
+      "min": 18.092656999999956,
+      "max": 30.603865000000006,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "first-response after key->'leaeera'",
+      "corpus": "words-1M",
+      "query": "leaeera",
+      "tool": "fzf",
+      "samples": [
+        11.880314999999975,
+        12.933231999999961,
+        9.51549000000007,
+        14.41190399999992,
+        10.294852999999993
+      ],
+      "median": 11.880314999999975,
+      "min": 9.51549000000007,
+      "max": 14.41190399999992,
+      "unit": "ms",
+      "failed_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after load",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        97920.0,
+        97736.0,
+        95760.0,
+        97844.0,
+        97940.0
+      ],
+      "median": 97844.0,
+      "min": 95760.0,
+      "max": 97940.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after typing",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        264716.0,
+        264464.0,
+        272896.0,
+        250412.0,
+        252552.0
+      ],
+      "median": 264464.0,
+      "min": 250412.0,
+      "max": 272896.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "4x backspace burst total (leaeera->lea)",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "bzf",
+      "samples": [
+        0.1752349999999403,
+        0.35721199999994013,
+        0.15814799999991358,
+        0.3212510000001334,
+        0.15055899999993905
+      ],
+      "median": 0.1752349999999403,
+      "min": 0.15055899999993905,
+      "max": 0.35721199999994013,
+      "unit": "ms",
+      "final_counters": [
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ]
+      ]
+    },
+    {
+      "group": "keys",
+      "metric": "key 'x' after burst (leax)",
+      "corpus": "words-1M",
+      "query": "leax",
+      "tool": "bzf",
+      "samples": [
+        11.009533999999821,
+        11.065930999999862,
+        11.747469999999982,
+        12.407591999999967,
+        12.086056000000012
+      ],
+      "median": 11.747469999999982,
+      "min": 11.009533999999821,
+      "max": 12.407591999999967,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "key 'y' after burst (leaxy)",
+      "corpus": "words-1M",
+      "query": "leaxy",
+      "tool": "bzf",
+      "samples": [
+        1.5709029999999569,
+        1.5783350000000418,
+        2.0749700000000093,
+        2.152498999999919,
+        1.8551570000000517
+      ],
+      "median": 1.8551570000000517,
+      "min": 1.5709029999999569,
+      "max": 2.152498999999919,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after burst session",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        84012.0,
+        84224.0,
+        84516.0,
+        86320.0,
+        83204.0
+      ],
+      "median": 84224.0,
+      "min": 83204.0,
+      "max": 86320.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "4x backspace burst total (leaeera->lea)",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "fzf",
+      "samples": [
+        96.88858499999986,
+        97.50410600000015,
+        96.51541800000007,
+        97.22860599999983,
+        97.47339499999997
+      ],
+      "median": 97.22860599999983,
+      "min": 96.51541800000007,
+      "max": 97.50410600000015,
+      "unit": "ms",
+      "final_counters": [
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ],
+        [
+          1219,
+          1000000
+        ]
+      ]
+    },
+    {
+      "group": "keys",
+      "metric": "key 'x' after burst (leax)",
+      "corpus": "words-1M",
+      "query": "leax",
+      "tool": "fzf",
+      "samples": [
+        32.22704100000007,
+        33.50445099999999,
+        31.207369000000096,
+        31.931924000000002,
+        33.49789999999997
+      ],
+      "median": 32.22704100000007,
+      "min": 31.207369000000096,
+      "max": 33.50445099999999,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "key 'y' after burst (leaxy)",
+      "corpus": "words-1M",
+      "query": "leaxy",
+      "tool": "fzf",
+      "samples": [
+        4.883621999999921,
+        5.4427620000003785,
+        7.701526999999819,
+        7.833407999999764,
+        6.443233999999798
+      ],
+      "median": 6.443233999999798,
+      "min": 4.883621999999921,
+      "max": 7.833407999999764,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "VmHWM after burst session",
+      "corpus": "words-1M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        254660.0,
+        268508.0,
+        246128.0,
+        252324.0,
+        249940.0
+      ],
+      "median": 252324.0,
+      "min": 246128.0,
+      "max": 268508.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'l'",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        32.844066000000005,
+        33.65685699999999,
+        33.28436800000001,
+        35.14337700000003,
+        33.35202800000003
+      ],
+      "median": 33.35202800000003,
+      "min": 32.844066000000005,
+      "max": 35.14337700000003,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'i'",
+      "corpus": "words-1M",
+      "query": "li",
+      "tool": "bzf",
+      "samples": [
+        30.312969000000024,
+        30.923344999999934,
+        33.03011,
+        32.64958200000001,
+        30.361801000000078
+      ],
+      "median": 30.923344999999934,
+      "min": 30.312969000000024,
+      "max": 33.03011,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'm'",
+      "corpus": "words-1M",
+      "query": "lim",
+      "tool": "bzf",
+      "samples": [
+        17.545570000000012,
+        18.131307999999958,
+        19.46033800000002,
+        20.551066000000006,
+        18.004609000000006
+      ],
+      "median": 18.131307999999958,
+      "min": 17.545570000000012,
+      "max": 20.551066000000006,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'a'",
+      "corpus": "words-1M",
+      "query": "lima",
+      "tool": "bzf",
+      "samples": [
+        4.544991000000054,
+        8.138949999999978,
+        4.676703000000004,
+        5.74280100000002,
+        4.2829830000000735
+      ],
+      "median": 4.676703000000004,
+      "min": 4.2829830000000735,
+      "max": 8.138949999999978,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key ' '",
+      "corpus": "words-1M",
+      "query": "lima ",
+      "tool": "bzf",
+      "samples": [
+        0.16464399999993606,
+        0.11311999999996658,
+        0.15274099999995627,
+        0.12802000000000646,
+        0.09645699999993873
+      ],
+      "median": 0.12802000000000646,
+      "min": 0.09645699999993873,
+      "max": 0.16464399999993606,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'e'",
+      "corpus": "words-1M",
+      "query": "lima e",
+      "tool": "bzf",
+      "samples": [
+        2.893491000000026,
+        2.5416659999999425,
+        2.929114000000066,
+        3.57434500000009,
+        2.3302350000000693
+      ],
+      "median": 2.893491000000026,
+      "min": 2.3302350000000693,
+      "max": 3.57434500000009,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'c'",
+      "corpus": "words-1M",
+      "query": "lima ec",
+      "tool": "bzf",
+      "samples": [
+        2.099800000000096,
+        1.8650220000000495,
+        2.1345819999998294,
+        2.312458000000017,
+        1.5475019999999784
+      ],
+      "median": 2.099800000000096,
+      "min": 1.5475019999999784,
+      "max": 2.312458000000017,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'h'",
+      "corpus": "words-1M",
+      "query": "lima ech",
+      "tool": "bzf",
+      "samples": [
+        1.4749089999999132,
+        1.4098450000001872,
+        1.686005000000046,
+        1.5395979999999199,
+        1.357368000000081
+      ],
+      "median": 1.4749089999999132,
+      "min": 1.357368000000081,
+      "max": 1.686005000000046,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'o'",
+      "corpus": "words-1M",
+      "query": "lima echo",
+      "tool": "bzf",
+      "samples": [
+        0.7715369999998778,
+        0.7769049999999389,
+        0.837209000000172,
+        0.8002919999998692,
+        0.7856760000000129
+      ],
+      "median": 0.7856760000000129,
+      "min": 0.7715369999998778,
+      "max": 0.837209000000172,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key ' '",
+      "corpus": "words-1M",
+      "query": "lima echo ",
+      "tool": "bzf",
+      "samples": [
+        0.1612769999999042,
+        0.39707399999988624,
+        0.17792399999994046,
+        0.12630900000010215,
+        0.1257260000000482
+      ],
+      "median": 0.1612769999999042,
+      "min": 0.1257260000000482,
+      "max": 0.39707399999988624,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key '!'",
+      "corpus": "words-1M",
+      "query": "lima echo !",
+      "tool": "bzf",
+      "samples": [
+        0.12486099999997613,
+        0.20882899999996596,
+        0.2919040000000095,
+        0.1378119999999594,
+        0.2648080000000608
+      ],
+      "median": 0.20882899999996596,
+      "min": 0.12486099999997613,
+      "max": 0.2919040000000095,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'z'",
+      "corpus": "words-1M",
+      "query": "lima echo !z",
+      "tool": "bzf",
+      "samples": [
+        0.7733289999998227,
+        0.7819559999999726,
+        0.8187450000001206,
+        0.7984469999999799,
+        0.8082410000000984
+      ],
+      "median": 0.7984469999999799,
+      "min": 0.7733289999998227,
+      "max": 0.8187450000001206,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term VmHWM after typing",
+      "corpus": "words-1M",
+      "query": "lima echo !z",
+      "tool": "bzf",
+      "samples": [
+        77952.0,
+        76984.0,
+        78080.0,
+        74596.0,
+        77352.0
+      ],
+      "median": 77352.0,
+      "min": 74596.0,
+      "max": 78080.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'l'",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        106.12844699999991,
+        105.59147600000007,
+        85.48871400000002,
+        109.14094200000002,
+        77.83447099999997
+      ],
+      "median": 105.59147600000007,
+      "min": 77.83447099999997,
+      "max": 109.14094200000002,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'i'",
+      "corpus": "words-1M",
+      "query": "li",
+      "tool": "fzf",
+      "samples": [
+        56.65237100000009,
+        51.44300000000002,
+        120.10582299999994,
+        50.706079999999986,
+        84.69616299999994
+      ],
+      "median": 56.65237100000009,
+      "min": 50.706079999999986,
+      "max": 120.10582299999994,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'm'",
+      "corpus": "words-1M",
+      "query": "lim",
+      "tool": "fzf",
+      "samples": [
+        27.433880999999992,
+        26.718664000000004,
+        39.43776200000004,
+        30.523490999999957,
+        26.93347400000001
+      ],
+      "median": 27.433880999999992,
+      "min": 26.718664000000004,
+      "max": 39.43776200000004,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'a'",
+      "corpus": "words-1M",
+      "query": "lima",
+      "tool": "fzf",
+      "samples": [
+        10.596944999999858,
+        10.472359999999847,
+        15.989124999999937,
+        11.379468999999975,
+        11.763745000000103
+      ],
+      "median": 11.379468999999975,
+      "min": 10.472359999999847,
+      "max": 15.989124999999937,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key ' '",
+      "corpus": "words-1M",
+      "query": "lima ",
+      "tool": "fzf",
+      "samples": [
+        0.6980710000001888,
+        0.6808409999998766,
+        0.7319580000000325,
+        0.727511000000014,
+        0.777197999999979
+      ],
+      "median": 0.727511000000014,
+      "min": 0.6808409999998766,
+      "max": 0.777197999999979,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'e'",
+      "corpus": "words-1M",
+      "query": "lima e",
+      "tool": "fzf",
+      "samples": [
+        6.99903699999993,
+        7.911589999999968,
+        6.446034999999961,
+        6.581312000000006
+      ],
+      "median": 6.790174499999968,
+      "min": 6.446034999999961,
+      "max": 7.911589999999968,
+      "unit": "ms",
+      "failed_rounds": 1,
+      "no_redraw_rounds": 1
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'c'",
+      "corpus": "words-1M",
+      "query": "lima ec",
+      "tool": "fzf",
+      "samples": [
+        6.846173000000011,
+        7.7012800000000325,
+        8.757544999999922,
+        8.740541999999962,
+        6.623908000000123
+      ],
+      "median": 7.7012800000000325,
+      "min": 6.623908000000123,
+      "max": 8.757544999999922,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'h'",
+      "corpus": "words-1M",
+      "query": "lima ech",
+      "tool": "fzf",
+      "samples": [
+        5.576693999999938,
+        5.498164000000028,
+        6.331109000000001,
+        5.263844999999989,
+        5.8093390000000245
+      ],
+      "median": 5.576693999999938,
+      "min": 5.263844999999989,
+      "max": 6.331109000000001,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'o'",
+      "corpus": "words-1M",
+      "query": "lima echo",
+      "tool": "fzf",
+      "samples": [
+        4.953350999999939,
+        4.745024000000209,
+        5.769973000000039,
+        5.147669000000077,
+        5.136980999999929
+      ],
+      "median": 5.136980999999929,
+      "min": 4.745024000000209,
+      "max": 5.769973000000039,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key ' '",
+      "corpus": "words-1M",
+      "query": "lima echo ",
+      "tool": "fzf",
+      "samples": [
+        0.7643900000000592,
+        0.79652100000005,
+        1.066478999999898,
+        0.8355099999999283,
+        0.7854889999998615
+      ],
+      "median": 0.79652100000005,
+      "min": 0.7643900000000592,
+      "max": 1.066478999999898,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key '!'",
+      "corpus": "words-1M",
+      "query": "lima echo !",
+      "tool": "fzf",
+      "samples": [
+        0.31571399999985594,
+        0.8130120000000574,
+        0.37374200000006574,
+        0.30541499999992006
+      ],
+      "median": 0.34472799999996084,
+      "min": 0.30541499999992006,
+      "max": 0.8130120000000574,
+      "unit": "ms",
+      "failed_rounds": 1,
+      "no_redraw_rounds": 1
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term key 'z'",
+      "corpus": "words-1M",
+      "query": "lima echo !z",
+      "tool": "fzf",
+      "samples": [
+        4.168871000000074,
+        4.306681999999951,
+        4.640395000000019,
+        4.600681000000106,
+        4.550957000000189
+      ],
+      "median": 4.550957000000189,
+      "min": 4.168871000000074,
+      "max": 4.640395000000019,
+      "unit": "ms",
+      "failed_rounds": 0,
+      "no_redraw_rounds": 0
+    },
+    {
+      "group": "keys",
+      "metric": "multi-term VmHWM after typing",
+      "corpus": "words-1M",
+      "query": "lima echo !z",
+      "tool": "fzf",
+      "samples": [
+        205384.0,
+        200844.0,
+        273224.0,
+        207384.0,
+        217792.0
+      ],
+      "median": 207384.0,
+      "min": 200844.0,
+      "max": 273224.0,
+      "unit": "KB"
+    },
+    {
+      "group": "keys",
+      "metric": "Ctrl-U clear latency",
+      "corpus": "words-1M",
+      "query": "''",
+      "tool": "bzf",
+      "samples": [
+        0.13883199999997764,
+        0.12349699999991692,
+        0.13982600000006506,
+        0.326979000000005,
+        0.13825099999986712
+      ],
+      "median": 0.13883199999997764,
+      "min": 0.12349699999991692,
+      "max": 0.326979000000005,
+      "unit": "ms",
+      "counters_after_clear": [
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ]
+      ]
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'l' after clear",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "bzf",
+      "samples": [
+        0.13224600000016906,
+        0.1394480000000975,
+        0.26112799999999936,
+        0.14978200000004271,
+        0.29503999999991315
+      ],
+      "median": 0.14978200000004271,
+      "min": 0.13224600000016906,
+      "max": 0.29503999999991315,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'e' after clear",
+      "corpus": "words-1M",
+      "query": "le",
+      "tool": "bzf",
+      "samples": [
+        0.16511999999990756,
+        0.4467939999999171,
+        0.16279500000004887,
+        0.3078800000000381,
+        0.174808999999998
+      ],
+      "median": 0.174808999999998,
+      "min": 0.16279500000004887,
+      "max": 0.4467939999999171,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'a' after clear",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "bzf",
+      "samples": [
+        0.15892100000014509,
+        0.1433180000001144,
+        0.28504300000009586,
+        0.18289699999995968,
+        0.18260700000016783
+      ],
+      "median": 0.18260700000016783,
+      "min": 0.1433180000001144,
+      "max": 0.28504300000009586,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "Ctrl-U clear latency",
+      "corpus": "words-1M",
+      "query": "''",
+      "tool": "fzf",
+      "samples": [
+        0.20828800000005643,
+        0.5041020000000618,
+        0.6766719999999893,
+        0.4761920000000419,
+        0.5030590000001389
+      ],
+      "median": 0.5030590000001389,
+      "min": 0.20828800000005643,
+      "max": 0.6766719999999893,
+      "unit": "ms",
+      "counters_after_clear": [
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ],
+        [
+          1000000,
+          1000000
+        ]
+      ]
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'l' after clear",
+      "corpus": "words-1M",
+      "query": "l",
+      "tool": "fzf",
+      "samples": [
+        90.81166399999985,
+        95.44606699999991,
+        98.16076100000015,
+        94.01162399999996,
+        99.88263399999985
+      ],
+      "median": 95.44606699999991,
+      "min": 90.81166399999985,
+      "max": 99.88263399999985,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'e' after clear",
+      "corpus": "words-1M",
+      "query": "le",
+      "tool": "fzf",
+      "samples": [
+        76.91198600000004,
+        80.34427299999992,
+        77.99277299999984,
+        78.33779100000004,
+        80.2429899999999
+      ],
+      "median": 78.33779100000004,
+      "min": 76.91198600000004,
+      "max": 80.34427299999992,
+      "unit": "ms"
+    },
+    {
+      "group": "keys",
+      "metric": "retype 'a' after clear",
+      "corpus": "words-1M",
+      "query": "lea",
+      "tool": "fzf",
+      "samples": [
+        133.02050499999996,
+        136.45391999999967,
+        135.4823730000001,
+        147.1972239999999,
+        134.8001329999997
+      ],
+      "median": 135.4823730000001,
+      "min": 133.02050499999996,
+      "max": 147.1972239999999,
+      "unit": "ms"
+    },
+    {
+      "group": "stress",
+      "metric": "ESC 2ms after 'l': exit latency",
+      "corpus": "words-1M",
+      "query": "l + ESC",
+      "tool": "bzf",
+      "samples": [
+        34.27968800000003,
+        36.024213000000024,
+        35.22109399999995,
+        35.04581600000001,
+        35.27688100000004
+      ],
+      "median": 35.22109399999995,
+      "min": 34.27968800000003,
+      "max": 36.024213000000024,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "stress",
+      "metric": "ESC 2ms after 'l': exit latency",
+      "corpus": "words-1M",
+      "query": "l + ESC",
+      "tool": "fzf",
+      "samples": [
+        186.67307599999992,
+        195.518265,
+        178.56649000000002,
+        151.75878799999998,
+        189.26684300000008
+      ],
+      "median": 186.67307599999992,
+      "min": 151.75878799999998,
+      "max": 195.518265,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ]
+    },
+    {
+      "group": "stress",
+      "metric": "ESC 30ms into 1M-line feed: exit latency",
+      "corpus": "words-1M",
+      "query": "mid-stream ESC",
+      "tool": "bzf",
+      "samples": [
+        33.732297000000024,
+        28.533415000000005,
+        34.205138999999996,
+        34.04436199999999,
+        33.81669599999998
+      ],
+      "median": 33.81669599999998,
+      "min": 28.533415000000005,
+      "max": 34.205138999999996,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "bytes_fed_median": 25475237
+    },
+    {
+      "group": "stress",
+      "metric": "ESC 30ms into 1M-line feed: exit latency",
+      "corpus": "words-1M",
+      "query": "mid-stream ESC",
+      "tool": "fzf",
+      "samples": [
+        143.61156800000003,
+        125.14861499999996,
+        142.902805,
+        125.16670200000002,
+        154.70480399999997
+      ],
+      "median": 142.902805,
+      "min": 125.14861499999996,
+      "max": 154.70480399999997,
+      "unit": "ms",
+      "exit_codes": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "bytes_fed_median": 9633792
+    },
+    {
+      "group": "stress",
+      "metric": "burst type 'leaeera' + ENTER: total time",
+      "corpus": "words-1M",
+      "query": "leaeera+ENTER",
+      "tool": "bzf",
+      "samples": [
+        13.055314,
+        12.840072,
+        12.772002,
+        13.005724,
+        12.966786
+      ],
+      "median": 12.966786,
+      "min": 12.772002,
+      "max": 13.055314,
+      "unit": "ms",
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "selections": [
+        "leaeera_unique_key_handle_00078",
+        "leaeera_unique_key_handle_00078",
+        "leaeera_unique_key_handle_00078",
+        "leaeera_unique_key_handle_00078",
+        "leaeera_unique_key_handle_00078"
+      ]
+    },
+    {
+      "group": "stress",
+      "metric": "burst type 'leaeera' + ENTER: total time",
+      "corpus": "words-1M",
+      "query": "leaeera+ENTER",
+      "tool": "fzf",
+      "samples": [
+        2.142958,
+        1.319589,
+        0.846834,
+        0.894429,
+        1.408688
+      ],
+      "median": 1.319589,
+      "min": 0.846834,
+      "max": 2.142958,
+      "unit": "ms",
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "selections": [
+        "leu_signal_value_0061841",
+        "leu_signal_value_0061841",
+        "leu_signal_value_0061841",
+        "leu_signal_value_0061841",
+        "leu_signal_value_0061841"
+      ]
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle CPU (utime+stime delta)",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "bzf",
+      "samples": [
+        0.02,
+        0.0,
+        0.0,
+        0.010000000000000002,
+        0.0
+      ],
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.02,
+      "unit": "s"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle voluntary ctx switches",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "bzf",
+      "samples": [
+        213,
+        213,
+        213,
+        213,
+        213
+      ],
+      "median": 213,
+      "min": 213,
+      "max": 213,
+      "unit": "count"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle involuntary ctx switches",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "bzf",
+      "samples": [
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 1,
+      "unit": "count"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle VmHWM",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "bzf",
+      "samples": [
+        31952.0,
+        31844.0,
+        31872.0,
+        31860.0,
+        31932.0
+      ],
+      "median": 31872.0,
+      "min": 31844.0,
+      "max": 31952.0,
+      "unit": "KB"
+    },
+    {
+      "group": "scaling",
+      "metric": "full load 2M paths",
+      "corpus": "paths-2M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        9197.047264,
+        9811.959218,
+        11327.498023,
+        9667.519131000001,
+        9701.983333999999
+      ],
+      "median": 9701.983333999999,
+      "min": 9197.047264,
+      "max": 11327.498023,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "VmHWM after 2M load",
+      "corpus": "paths-2M",
+      "query": "-",
+      "tool": "bzf",
+      "samples": [
+        107124.0,
+        107064.0,
+        107072.0,
+        107024.0,
+        107172.0
+      ],
+      "median": 107072.0,
+      "min": 107024.0,
+      "max": 107172.0,
+      "unit": "KB"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 's')",
+      "corpus": "paths-2M",
+      "query": "s",
+      "tool": "bzf",
+      "samples": [
+        93.39451399999987,
+        91.8210609999992,
+        91.97506400000144,
+        91.22748899999955,
+        93.5423980000003
+      ],
+      "median": 91.97506400000144,
+      "min": 91.22748899999955,
+      "max": 93.5423980000003,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 'sr')",
+      "corpus": "paths-2M",
+      "query": "sr",
+      "tool": "bzf",
+      "samples": [
+        141.96102399999864,
+        128.98204899999934,
+        130.29274099999986,
+        139.43041899999997,
+        140.71031900000008
+      ],
+      "median": 139.43041899999997,
+      "min": 128.98204899999934,
+      "max": 141.96102399999864,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 'src')",
+      "corpus": "paths-2M",
+      "query": "src",
+      "tool": "bzf",
+      "samples": [
+        164.13674800000067,
+        149.05236199999905,
+        148.89765999999938,
+        151.1728320000003,
+        151.46393599999897
+      ],
+      "median": 151.1728320000003,
+      "min": 148.89765999999938,
+      "max": 164.13674800000067,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "VmHWM after 'src' key",
+      "corpus": "paths-2M",
+      "query": "src",
+      "tool": "bzf",
+      "samples": [
+        241672.0,
+        239324.0,
+        238516.0,
+        241244.0,
+        243964.0
+      ],
+      "median": 241244.0,
+      "min": 238516.0,
+      "max": 243964.0,
+      "unit": "KB",
+      "match_counters": [
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ]
+      ]
+    },
+    {
+      "group": "scaling",
+      "metric": "full load 2M paths",
+      "corpus": "paths-2M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        9186.362755999999,
+        8529.567932999998,
+        10606.449231999999,
+        9719.667525,
+        8487.074149
+      ],
+      "median": 9186.362755999999,
+      "min": 8487.074149,
+      "max": 10606.449231999999,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "VmHWM after 2M load",
+      "corpus": "paths-2M",
+      "query": "-",
+      "tool": "fzf",
+      "samples": [
+        233196.0,
+        231204.0,
+        233608.0,
+        231512.0,
+        233536.0
+      ],
+      "median": 233196.0,
+      "min": 231204.0,
+      "max": 233608.0,
+      "unit": "KB"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 's')",
+      "corpus": "paths-2M",
+      "query": "s",
+      "tool": "fzf",
+      "samples": [
+        445.5512500000012,
+        373.95667200000025,
+        389.49077100000017,
+        377.207769,
+        372.2048539999996
+      ],
+      "median": 377.207769,
+      "min": 372.2048539999996,
+      "max": 445.5512500000012,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 'sr')",
+      "corpus": "paths-2M",
+      "query": "sr",
+      "tool": "fzf",
+      "samples": [
+        585.72983,
+        531.5361480000007,
+        552.6631290000008,
+        575.7953909999998,
+        537.4649529999989
+      ],
+      "median": 552.6631290000008,
+      "min": 531.5361480000007,
+      "max": 585.72983,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "key latency (query 'src')",
+      "corpus": "paths-2M",
+      "query": "src",
+      "tool": "fzf",
+      "samples": [
+        712.3888970000003,
+        720.2904669999999,
+        706.9222749999984,
+        617.1775230000005,
+        620.1696020000007
+      ],
+      "median": 706.9222749999984,
+      "min": 617.1775230000005,
+      "max": 720.2904669999999,
+      "unit": "ms"
+    },
+    {
+      "group": "scaling",
+      "metric": "VmHWM after 'src' key",
+      "corpus": "paths-2M",
+      "query": "src",
+      "tool": "fzf",
+      "samples": [
+        606136.0,
+        609816.0,
+        630820.0,
+        527828.0,
+        602036.0
+      ],
+      "median": 606136.0,
+      "min": 527828.0,
+      "max": 630820.0,
+      "unit": "KB",
+      "match_counters": [
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ],
+        [
+          1209486,
+          2000000
+        ]
+      ]
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle PTY output frames (spinner)",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "bzf",
+      "samples": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "unit": "count",
+      "notes": "fzf keeps animating its loading spinner while stdin is open; bzf goes fully silent"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle CPU (utime+stime delta)",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "fzf",
+      "samples": [
+        0.01,
+        0.0,
+        0.02,
+        0.01,
+        0.01
+      ],
+      "median": 0.01,
+      "min": 0.0,
+      "max": 0.02,
+      "unit": "s"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle voluntary ctx switches",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "fzf",
+      "samples": [
+        0,
+        180,
+        0,
+        0,
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 180,
+      "unit": "count"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle involuntary ctx switches",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "fzf",
+      "samples": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "unit": "count"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle VmHWM",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "fzf",
+      "samples": [
+        97028.0,
+        98084.0,
+        96080.0,
+        98036.0,
+        97708.0
+      ],
+      "median": 97708.0,
+      "min": 96080.0,
+      "max": 98084.0,
+      "unit": "KB"
+    },
+    {
+      "group": "stress",
+      "metric": "3s idle PTY output frames (spinner)",
+      "corpus": "words-1M",
+      "query": "idle",
+      "tool": "fzf",
+      "samples": [
+        29,
+        30,
+        29,
+        30,
+        30
+      ],
+      "median": 30,
+      "min": 29,
+      "max": 30,
+      "unit": "count",
+      "notes": "fzf keeps animating its loading spinner while stdin is open; bzf goes fully silent"
+    }
+  ],
+  "params": {
+    "poll_ms": 1,
+    "load_quiet_ms": 150,
+    "key_quiet_ms": 60,
+    "rounds": 5,
+    "interleaved": "bzf then fzf per round"
+  }
+}

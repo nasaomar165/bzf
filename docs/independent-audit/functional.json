@@ -1,0 +1,483 @@
+{
+  "summary": {
+    "pass": 75,
+    "diff": 4,
+    "fail": 0
+  },
+  "results": [
+    {
+      "category": "G1",
+      "name": "--filter no-match => 1 (both tools)",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "category": "G1",
+      "name": "--filter missing value => 2 (both tools)",
+      "status": "PASS",
+      "detail": "2"
+    },
+    {
+      "category": "G1",
+      "name": "unknown option => 2 (both tools)",
+      "status": "PASS",
+      "detail": "2"
+    },
+    {
+      "category": "G1",
+      "name": "--filter '' => 0, input order byte-identical (both)",
+      "status": "PASS",
+      "detail": "out==input"
+    },
+    {
+      "category": "G1",
+      "name": "PTY ENTER selection => 0 + top item",
+      "status": "PASS",
+      "detail": "bzf=['apple banana cherry'] fzf=['apple banana cherry']"
+    },
+    {
+      "category": "G1",
+      "name": "PTY ESC => 130",
+      "status": "PASS",
+      "detail": "bzf=130 fzf=130"
+    },
+    {
+      "category": "G1",
+      "name": "PTY Ctrl-C => 130",
+      "status": "PASS",
+      "detail": "bzf=130 fzf=130"
+    },
+    {
+      "category": "G1",
+      "name": "PTY Ctrl-G => 130",
+      "status": "PASS",
+      "detail": "bzf=130 fzf=130"
+    },
+    {
+      "category": "G1",
+      "name": "--exit-0 -q zzzzz => immediate exit 1 (both)",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "category": "G1",
+      "name": "--select-1 single item => 0 + print (also --multi)",
+      "status": "PASS",
+      "detail": "both"
+    },
+    {
+      "category": "G1",
+      "name": "--select-1 multi-match: stays alive until ESC=130",
+      "status": "PASS",
+      "detail": "bzf=130 fzf=130"
+    },
+    {
+      "category": "G1",
+      "name": "PTY ENTER with no match => 1",
+      "status": "PASS",
+      "detail": "bzf=1 fzf=1"
+    },
+    {
+      "category": "G2",
+      "name": "--filter '' byte-identical to input (both)",
+      "status": "PASS",
+      "detail": "ok"
+    },
+    {
+      "category": "G2",
+      "name": "filter \"'apple\" (exact) sets match fzf & model",
+      "status": "PASS",
+      "detail": "4 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter '^cherry' (prefix) sets match fzf & model",
+      "status": "PASS",
+      "detail": "1 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter 'pie$' (suffix) sets match fzf & model",
+      "status": "PASS",
+      "detail": "2 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter '!apple' (negate) sets match fzf & model",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter 'apple banana' (multi-AND) sets match fzf & model",
+      "status": "PASS",
+      "detail": "1 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter 'split banana' (multi-AND 2) sets match fzf & model",
+      "status": "PASS",
+      "detail": "1 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter 'apple pie !cherry' (multi + negate) sets match fzf & model",
+      "status": "PASS",
+      "detail": "1 lines"
+    },
+    {
+      "category": "G2",
+      "name": "filter 'apple apple' (duplicated term) sets match fzf & model",
+      "status": "PASS",
+      "detail": "4 lines"
+    },
+    {
+      "category": "G2",
+      "name": "escaped space 'a\\ b' one fuzzy term",
+      "status": "PASS",
+      "detail": "4 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: smart-case lowercase -> insensitive",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: smart-case uppercase -> sensitive",
+      "status": "PASS",
+      "detail": "5 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: -i insensitive",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: -i insensitive (upper query)",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: +i sensitive",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: --exact substring",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "case: --exact -i",
+      "status": "PASS",
+      "detail": "6 lines"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'l': match set AND order equal",
+      "status": "PASS",
+      "detail": "786084 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'le': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "608569 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'lea': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "530595 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'leae': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "506741 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'leaee': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "51280 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'leaeer': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "50206 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'leaeera': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "226 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'lima echo !z': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "345 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'zzzzzzzzz': match set AND order equal",
+      "status": "PASS",
+      "detail": "1 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter \"'main\": match set AND order equal",
+      "status": "PASS",
+      "detail": "103751 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter '^src': match set AND order equal",
+      "status": "PASS",
+      "detail": "0 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'lib$': match set AND order equal",
+      "status": "PASS",
+      "detail": "0 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'src lib !test': match set equal, order differs",
+      "status": "PASS*",
+      "detail": "89715 lines each (fuzzy rank order difference)"
+    },
+    {
+      "category": "G2",
+      "name": "1M filter 'zzzzzzzzz': match set AND order equal",
+      "status": "PASS",
+      "detail": "0 lines each"
+    },
+    {
+      "category": "G2",
+      "name": "top-1 fuzzy 'leaeera' bzf==fzf",
+      "status": "PASS",
+      "detail": "same='leaeera_unique_key_handle_00078'"
+    },
+    {
+      "category": "G2",
+      "name": "top-1 fuzzy 'src lib !test' bzf==fzf",
+      "status": "PASS",
+      "detail": "same='/var/lib/src/main.c'"
+    },
+    {
+      "category": "G2",
+      "name": "top-1 fuzzy 'lima echo !z' bzf==fzf",
+      "status": "PASS",
+      "detail": "same='lima_echo_docsts_signal_00110'"
+    },
+    {
+      "category": "G2",
+      "name": "top-1 fuzzy \"'main\" bzf==fzf",
+      "status": "PASS",
+      "detail": "same='/opt/cmd/main.c'"
+    },
+    {
+      "category": "G3",
+      "name": "plain ENTER",
+      "status": "PASS",
+      "detail": "sel=['apple banana cherry']"
+    },
+    {
+      "category": "G3",
+      "name": "Down x3",
+      "status": "PASS",
+      "detail": "sel=['apple pie']"
+    },
+    {
+      "category": "G3",
+      "name": "Ctrl-N x2",
+      "status": "PASS",
+      "detail": "sel=['cherry pie']"
+    },
+    {
+      "category": "G3",
+      "name": "Ctrl-J",
+      "status": "PASS",
+      "detail": "sel=['banana split']"
+    },
+    {
+      "category": "G3",
+      "name": "Up from top stays",
+      "status": "PASS",
+      "detail": "sel=['apple banana cherry']"
+    },
+    {
+      "category": "G3",
+      "name": "Ctrl-P after Down",
+      "status": "PASS",
+      "detail": "sel=['apple banana cherry']"
+    },
+    {
+      "category": "G3",
+      "name": "multi mark 0/2/4",
+      "status": "PASS",
+      "detail": "sel=['apple banana cherry', 'cherry pie', 'split decision']"
+    },
+    {
+      "category": "G3",
+      "name": "multi unmark/re-mark order",
+      "status": "PASS",
+      "detail": "sel=['cherry pie', 'split decision', 'banana split']"
+    },
+    {
+      "category": "G3",
+      "name": "END: bzf=jump-to-last, fzf=end-of-query (doc diff)",
+      "status": "DIFF",
+      "detail": "bzf jumps list; fzf moves query cursor"
+    },
+    {
+      "category": "G3",
+      "name": "fzf --bind end:last reaches last item",
+      "status": "PASS",
+      "detail": "['apple apple apple']"
+    },
+    {
+      "category": "G3",
+      "name": "bzf END then HOME back to first",
+      "status": "PASS",
+      "detail": "['apple banana cherry']"
+    },
+    {
+      "category": "G3",
+      "name": "Ctrl-U clears query then ENTER => first line",
+      "status": "PASS",
+      "detail": "bzf=['apple banana cherry'] fzf=['apple banana cherry']"
+    },
+    {
+      "category": "G3",
+      "name": "Ctrl-W deletes word (counter 1/10 -> 2/10 both)",
+      "status": "PASS",
+      "detail": "bzf sel=['split decision'] counter=(2, 10) | fzf sel=['banana split'] counter=(2, 10) [top-1 rank differs: legitimate fuzzy-order difference]"
+    },
+    {
+      "category": "G3",
+      "name": "typed query visible on screen",
+      "status": "PASS",
+      "detail": "bzf=True fzf=True"
+    },
+    {
+      "category": "G3",
+      "name": "-q cherry startup counter 2/10",
+      "status": "PASS",
+      "detail": "bzf=(2, 10) fzf=(2, 10)"
+    },
+    {
+      "category": "G3",
+      "name": "--prompt ABC shown",
+      "status": "PASS",
+      "detail": "bzf=True fzf=True"
+    },
+    {
+      "category": "G3",
+      "name": "--height 10 selection works (inline mode)",
+      "status": "PASS",
+      "detail": "bzf=0 fzf=0 (last printed line is the selection)"
+    },
+    {
+      "category": "G4",
+      "name": "empty: PTY resilient (draws, key, ESC=130)",
+      "status": "PASS",
+      "detail": "both tools"
+    },
+    {
+      "category": "G4",
+      "name": "empty: --filter '' identical output",
+      "status": "PASS",
+      "detail": "bzf=1/0B fzf=1/0B"
+    },
+    {
+      "category": "G4",
+      "name": "empty: --filter 'x' identical result",
+      "status": "PASS",
+      "detail": "bzf=1/0 fzf=1/0"
+    },
+    {
+      "category": "G4",
+      "name": "crlf: PTY resilient (draws, key, ESC=130)",
+      "status": "PASS",
+      "detail": "both tools"
+    },
+    {
+      "category": "G4",
+      "name": "crlf: --filter '' identical output",
+      "status": "DIFF",
+      "detail": "bzf=0/1550B fzf=0/1600B"
+    },
+    {
+      "category": "G4",
+      "name": "crlf: --filter 'crlf' identical result",
+      "status": "DIFF",
+      "detail": "bzf=0/1550 fzf=0/1600"
+    },
+    {
+      "category": "G4",
+      "name": "unicode: PTY resilient (draws, key, ESC=130)",
+      "status": "PASS",
+      "detail": "both tools"
+    },
+    {
+      "category": "G4",
+      "name": "unicode: --filter '' identical output",
+      "status": "PASS",
+      "detail": "bzf=0/2382B fzf=0/2382B"
+    },
+    {
+      "category": "G4",
+      "name": "unicode: --filter 'مرحبا' identical result",
+      "status": "PASS",
+      "detail": "bzf=0/222 fzf=0/222"
+    },
+    {
+      "category": "G4",
+      "name": "invalid_utf8: PTY resilient (draws, key, ESC=130)",
+      "status": "PASS",
+      "detail": "both tools"
+    },
+    {
+      "category": "G4",
+      "name": "invalid_utf8: --filter '' identical output",
+      "status": "DIFF",
+      "detail": "bzf=0/798B fzf=0/930B"
+    },
+    {
+      "category": "G4",
+      "name": "invalid_utf8: --filter 'valid' identical result",
+      "status": "PASS",
+      "detail": "bzf=0/162 fzf=0/162"
+    },
+    {
+      "category": "G4",
+      "name": "longline: PTY resilient (draws, key, ESC=130)",
+      "status": "PASS",
+      "detail": "both tools"
+    },
+    {
+      "category": "G4",
+      "name": "longline: --filter '' identical output",
+      "status": "PASS",
+      "detail": "bzf=0/16385B fzf=0/16385B"
+    },
+    {
+      "category": "G4",
+      "name": "longline: --filter 'L' identical result",
+      "status": "PASS",
+      "detail": "bzf=0/16385 fzf=0/16385"
+    }
+  ]
+}
