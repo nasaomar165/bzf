@@ -1,0 +1,2 @@
+parallel-search = { state = "yes", source = "extracted", evidence = "https://github.com/nasaomar165/bzf/blob/<COMMIT_SHA>/README.md#L116", quote = "Ranking uses a byte-level engine on a worker pool", checked = "2027-01-01" }
+single-binary = { state = "yes", source = "extracted", evidence = "https://github.com/nasaomar165/bzf/blob/<COMMIT_SHA>/README.md#L56", quote = 'install -m 755 "bzf-${ver}-linux-x86_64/bzf" ~/.local/bin/bzf', checked = "2027-01-01" }
