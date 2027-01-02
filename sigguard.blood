@@ -1,0 +1,30 @@
+namespace bzf
+
+/// The signal guard for the preview child (`sigguard.c`): when `--preview`
+/// runs, SIGHUP/SIGTERM/SIGINT/SIGQUIT kill the child's process group from
+/// an async-signal-safe C handler at once (no orphan pipelines when the
+/// terminal closes or the process is told to die), and the signal number is
+/// recorded for the main loop, which exits through its normal cleanup path
+/// (terminal restore, child reap) with `128 + sig`.
+///
+/// The guard is armed only when `--preview` is given: without it no handler
+/// is installed and signal behavior is exactly the previous build's.
+extern service SigGuard {
+    /// Installs the handler for `sig` (no `SA_RESTART`): 0, or -1 on failure.
+    fn install(sig: i32) -> i32 = "bzf_sig_install"
+    /// Restores `sig`'s default disposition (tests clean up after themselves).
+    fn restore(sig: i32) -> i32 = "bzf_sig_restore"
+    /// The pid of the live preview child (its own process-group id); 0 when
+    /// none runs. Cleared on every reap/kill so a recycled pid is never hit.
+    fn set_pgid(pgid: i32) = "bzf_sig_set_pgid"
+    /// The signal the handler recorded, consuming it (0 when none arrived).
+    /// One atomic exchange: a signal landing during the take is kept for
+    /// the next one, never wiped.
+    fn take() -> i32 = "bzf_sig_take"
+    /// Delivers `sig` to this process (test support for [[take]]).
+    fn raise_to_self(sig: i32) -> i32 = "bzf_sig_raise"
+    /// Blocks the four signals on this thread (bracketing a spawn: a signal
+    /// in the window reads a stale pgid). Pending ones deliver on unblock.
+    fn block() = "bzf_sig_block"
+    fn unblock() = "bzf_sig_unblock"
+}
