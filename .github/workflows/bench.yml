@@ -55,6 +55,7 @@ jobs:
           RUNS: ${{ inputs.runs }}
         run: |
           set -euo pipefail
+          unset NO_COLOR
           mkdir -p results
           RUNS="${RUNS:-5}"
           FZF=$(which fzf)
@@ -68,6 +69,9 @@ jobs:
           python3 bench/bench_vs_fzf.py keys /tmp/bench-words-1m.txt 'lima echo !z' "$RUNS" results/keys-multiterm.json bzf=./bzf fzf="$FZF" | tee results/keys-multiterm.txt
           python3 bench/bench_vs_fzf.py esc /tmp/bench-1m.txt results/esc.json "$RUNS" bzf=./bzf fzf="$FZF" | tee results/esc.txt
           python3 bench/bench_vs_fzf.py idle /tmp/bench-1m.txt bzf=./bzf fzf="$FZF" | tee results/idle.txt
+          python3 bench/gen_corpus.py ansi /tmp/bench-ansi-1m.txt
+          python3 bench/bench_ansi.py load /tmp/bench-ansi-1m.txt "$RUNS" bzf=./bzf "bzf--ansi=./bzf --ansi" "fzf=$FZF" "fzf--ansi=$FZF --ansi" | tee results/color-load.txt
+          python3 bench/bench_ansi.py ansi /tmp/bench-ansi-1m.txt "$RUNS" results ./bzf "$FZF" | tee results/ansi.txt
           python3 bench/bench_vs_fzf.py flow /tmp/bench-words-1m.txt results/flow.json ./bzf "$FZF" | tee results/flow.txt
 
       - name: Write summary
@@ -75,7 +79,11 @@ jobs:
         run: |
           {
             echo "## bzf vs fzf ${FZF_VERSION} ($(nproc) cores)"
-            for f in matrix keys-leaeera keys-backspace keys-multiterm esc idle flow; do
+            echo "### ansi-matrix"
+            echo '```'
+            grep -A 4 "=== summary" results/ansi.txt || echo "not run"
+            echo '```'
+            for f in matrix keys-leaeera keys-backspace keys-multiterm esc idle color-load ansi flow; do
               echo "### ${f}"
               echo '```'
               tail -n 25 "results/${f}.txt" || echo "not run"
