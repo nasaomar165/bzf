@@ -19,26 +19,31 @@ glibc 2.34+ and an x86-64-v3 CPU (AVX2).
 
 ## Performance
 
-**bzf 0.2.0** against fzf 0.77.0: 1,000,000 lines, **4-vCPU** GitHub Actions
+**bzf 0.3.0** against fzf 0.77.0: 1,000,000 lines, **4-vCPU** GitHub Actions
 runner (`ubuntu-24.04`), medians of 5 interleaved runs, from the
 [benchmark workflow](https://github.com/nasaomar165/bzf/actions/workflows/bench.yml).
 
-| metric | bzf 0.2.0 | fzf 0.77.0 |
+| metric | bzf 0.3.0 | fzf 0.77.0 |
 |---|---:|---:|
-| first draw (paths) | 2.3 ms | 26.5 ms |
-| full load (paths / words) | 46.5 / 28.4 ms | 121.2 / 120.8 ms |
-| full load, `--ansi` colored input | 68.5 ms | 307.9 ms |
-| peak RSS, empty query (paths) | 54.8 MiB | 113.2 MiB |
-| peak RSS, after typing (words) | 66.6 MiB | 206.6 MiB |
-| peak RSS, `--ansi` after load | 66.1 MiB | 196.8 MiB |
-| keystroke `l` (675k matches) | 21.5 ms | 58.4 ms |
-| keystroke `leaeera` (420 matches) | 3.5 ms | 6.1 ms |
-| backspace to `lea` (170k matches) | 1.5 ms | 19.4 ms |
-| Esc just after a key | 29.3 ms | 166.7 ms |
-| binary size | 1.2 MiB | 5.5 MiB |
+| first draw (paths) | 3.8 ms | 27.4 ms |
+| full load (paths / words) | 47.3 / 28.8 ms | 120.1 / 124.9 ms |
+| full load, `--ansi` colored input | 73.0 ms | 307.7 ms |
+| peak RSS, empty query (paths) | 54.9 MiB | 113.2 MiB |
+| peak RSS, after typing (words) | 68.5 MiB | 206.9 MiB |
+| peak RSS, `--ansi` after load | 66.2 MiB | 198.5 MiB |
+| keystroke `l` (675k matches) | 23.5 ms | 55.6 ms |
+| keystroke `leaeera` (420 matches) | 3.5 ms | 6.3 ms |
+| backspace to `lea` (170k matches) | 1.5 ms | 19.3 ms |
+| Esc just after a key | 30.0 ms | 166.2 ms |
+| binary size | 1.3 MiB | 5.5 MiB |
 
-fzf is faster at aborting while input is still streaming (18.5 ms vs 31.5 ms).
-Nothing has been measured on 8+ cores yet.
+Where fzf still wins:
+- Aborting while input is still streaming (17.7 ms vs 29.6 ms).
+- Idle wakeups when stdin stays open and silent (`tail -f` shape, 3 s window):
+  fzf sleeps with 0.0 ms CPU and 0 context switches vs bzf's 10.0 ms CPU and
+  213 voluntary context switches.
+
+-Nothing has been measured on 8+ cores yet.
 
 Other measurements:
 
