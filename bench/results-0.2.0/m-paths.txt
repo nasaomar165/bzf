@@ -1,0 +1,28 @@
+# first draw / full load / peak RSS / idle ESC -> exit  (results-based, pyte 80x24)
+# corpus: /tmp/p.txt (1000000 lines)
+  old run0: first_draw=210.1ms full_load=210.6ms esc->exit=29.5ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run0: first_draw=211.9ms full_load=212.4ms esc->exit=27.9ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run0: first_draw=894.2ms full_load=896.1ms esc->exit=109.3ms rc=130 peak_rss(VmHWM)=112.4MiB
+  old run1: first_draw=5.0ms full_load=52.4ms esc->exit=28.5ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run1: first_draw=3.9ms full_load=44.5ms esc->exit=28.8ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run1: first_draw=56.9ms full_load=170.7ms esc->exit=107.0ms rc=130 peak_rss(VmHWM)=112.4MiB
+  old run2: first_draw=3.6ms full_load=42.3ms esc->exit=26.4ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run2: first_draw=3.4ms full_load=42.3ms esc->exit=27.6ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run2: first_draw=77.8ms full_load=151.0ms esc->exit=105.8ms rc=130 peak_rss(VmHWM)=112.4MiB
+  old run3: first_draw=3.7ms full_load=44.1ms esc->exit=28.4ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run3: first_draw=3.5ms full_load=41.9ms esc->exit=26.4ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run3: first_draw=46.0ms full_load=152.5ms esc->exit=106.7ms rc=130 peak_rss(VmHWM)=112.4MiB
+  old run4: first_draw=3.5ms full_load=43.0ms esc->exit=30.3ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run4: first_draw=3.7ms full_load=41.2ms esc->exit=28.1ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run4: first_draw=57.6ms full_load=175.0ms esc->exit=109.1ms rc=130 peak_rss(VmHWM)=112.4MiB
+  old run5: first_draw=4.6ms full_load=67.2ms esc->exit=29.9ms rc=130 peak_rss(VmHWM)=54.8MiB
+  new run5: first_draw=3.2ms full_load=42.4ms esc->exit=30.9ms rc=130 peak_rss(VmHWM)=54.8MiB
+  fzf run5: first_draw=84.6ms full_load=161.1ms esc->exit=110.6ms rc=130 peak_rss(VmHWM)=112.3MiB
+
+=== summary (ms) ===
+tool first draw                       full load                        ESC -> exit (idle)               peak RSS (MiB)
+old  median=    3.7 min=    3.5 max=    5.0 n=5 median=   44.1 min=   42.3 max=   67.2 n=5 median=   28.5 min=   26.4 max=   30.3 n=5 median=   54.8 min=   54.8 max=   54.8 n=5
+new  median=    3.5 min=    3.2 max=    3.9 n=5 median=   42.3 min=   41.2 max=   44.5 n=5 median=   28.1 min=   26.4 max=   30.9 n=5 median=   54.8 min=   54.8 max=   54.8 n=5
+fzf  median=   57.6 min=   46.0 max=   84.6 n=5 median=  161.1 min=  151.0 max=  175.0 n=5 median=  107.0 min=  105.8 max=  110.6 n=5 median=  112.4 min=  112.3 max=  112.4 n=5
+
+raw JSON: /tmp/res/m-paths.json

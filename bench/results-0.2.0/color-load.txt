@@ -1,0 +1,5 @@
+old      load 830.7 ms [825.3-836.6]
+new      load 31.3 ms [31.0-31.4]
+new--ansi load 60.2 ms [60.0-60.9]
+fzf      load 532.5 ms [532.0-533.2]
+fzf--ansi load 533.4 ms [528.3-533.6]

@@ -9,6 +9,14 @@ pub struct Exit {
 /// Everything the picker loop mutates.
 struct State {
     pub query: str
+    /// The edit cursor: a byte offset into `query`, always on a UTF-8 char
+    /// boundary (`query.len()` = past the end). Kept in step by every edit.
+    pub cursor: u64 = 0u64
+    /// Order flags (from the CLI, constant for the whole session): `tac`
+    /// reads the identity list back to front and flips ranking tie-breaks
+    /// with sorting on; `no_sort` keeps input order everywhere.
+    pub tac: bool = false
+    pub no_sort: bool = false
     /// The committed result list (step 1C): the identity count while the
     /// query is empty — no list at all — and the ranked gids once it is not.
     pub list: MatchList
@@ -61,17 +69,36 @@ fn cur_len(st: State) -> u64 {
 }
 
 /// The gid of match `i` of the committed list — line `i` for the identity.
+/// `tac` reads the identity (and, with `no_sort`, the gid-ordered lists)
+/// back to front; a sorted list is already stored in display order.
 fn cur_gid(st: State, i: u64) -> u64 {
     if st.list is .Ranked { ids: v } {
-        v[i].to_u64()
+        if st.no_sort && st.tac {
+            v[v.len() - 1u64 - i].to_u64()
+        } else {
+            v[i].to_u64()
+        }
     } else if st.list is .Cached { idx: k } {
         if st.rh.slots[k.to_u64()] is .Some(e) {
-            e.ids[i].to_u64()
+            if st.no_sort && st.tac {
+                e.ids[e.ids.len() - 1u64 - i].to_u64()
+            } else {
+                e.ids[i].to_u64()
+            }
         } else {
             0u64
         }
     } else {
-        i
+        if st.tac {
+            let n: u64 = cur_len(st)
+            if n > i {
+                n - 1u64 - i
+            } else {
+                i
+            }
+        } else {
+            i
+        }
     }
 }
 
@@ -175,7 +202,7 @@ fn select1_stream(mut lines: Lines, query: str, cli: Cli, mut m: fuzzy.Matcher) 
                 }
             } else {
                 if added > 0u64 {
-                    rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, mut rk)
+                    rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, cli.no_sort, cli.tac, mut rk)
                 }
                 if rk.ranked.len() >= 2u64 {
                     going = false
@@ -187,7 +214,7 @@ fn select1_stream(mut lines: Lines, query: str, cli: Cli, mut m: fuzzy.Matcher) 
         let added: u64 = feed_eof(mut lines)
         if !query.is_empty() {
             if added > 0u64 {
-                rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, mut rk)
+                rank_fresh(mut m, query, lines, lines_count(lines) - added, added, cli.exact, cli.no_sort, cli.tac, mut rk)
             }
         }
         // the startup decision from the count alone (the single match's gid
@@ -207,15 +234,22 @@ fn select1_stream(mut lines: Lines, query: str, cli: Cli, mut m: fuzzy.Matcher) 
 /// and reused, so an incremental refresh never allocates a second full-size
 /// list). An empty query builds nothing at all — the committed identity
 /// count already covers these lines.
-fn rank_fresh(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, mut rk: Ranker) {
+priv fn rank_fresh(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, no_sort: bool, tac: bool, mut rk: Ranker) {
     if query.is_empty() {
         return
     }
     let sc: Vec<Scored> = std.mem.take(mut rk.scratch)
-    rank_scored_into(mut m, query, lines, from, count, exact, mut sc)
+    rank_scored_into_opt(mut m, query, lines, from, count, exact, no_sort, tac, mut sc)
     rk.scratch = sc
     let r: Vec<Scored> = std.mem.take(mut rk.ranked)
-    merge_scored_into(mut r, rk.scratch.view_of())
+    if no_sort {
+        // input order: the fresh range follows everything ranked so far
+        for x in rk.scratch.view_of() {
+            r.push(x)
+        }
+    } else {
+        merge_scored_into_opt(mut r, rk.scratch.view_of(), tac)
+    }
     rk.ranked = r
 }
 
@@ -249,7 +283,7 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         // old behavior: the keyboard is not a data source).
         let n: u64 = lines_count(lines)
         if !query.is_empty() {
-            ranked = rank_scored(mut matcher, query, lines, 0u64, n, cli.exact)
+            ranked = rank_scored_opt(mut matcher, query, lines, 0u64, n, cli.exact, cli.no_sort, cli.tac)
         }
         // the empty query is the identity: the startup decision comes from
         // the line count alone, and no list is built
@@ -268,13 +302,8 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
     let hopts: terminal.HostOptions = terminal.HostOptions { mouse: false, kitty: false, probes: true, inline: inline }
     // fzf's model: candidates come from stdin, the UI runs on the controlling terminal.
     let (host, tty_fd): (terminal.Host, Option<std.os.Fd>) = open_host(hopts)
-    // stdin is read through a separate pipe-backed host: an EOF on stdin
-    // stops only that host, never the UI host (which must keep serving the
-    // keyboard after the input ends).
-    let stdin_host: terminal.Host = terminal.Host.from_fds(0, 1)
     if !host.is_tty() {
         let _ : i32 = terminal.Host.close(move host)
-        let _ : i32 = terminal.Host.close(move stdin_host)
         close_tty(move tty_fd)
         std.sys.Stdio.eprintln("bzf: no terminal available (use --filter for non-interactive filtering)")
         return Exit { picks: [], code: 2u8 }
@@ -285,7 +314,6 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
     let rows: u16 = if inline > 0u16 { std.num.min<u16>(inline, all_rows) } else { all_rows }
     if cols < 8u16 || rows < 2u16 {
         let _ : i32 = terminal.Host.close(move host)
-        let _ : i32 = terminal.Host.close(move stdin_host)
         close_tty(move tty_fd)
         return Exit { picks: [], code: 2u8 }
     }
@@ -294,14 +322,14 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         screen.inline = inline
     }
 
-    let st_norm: terminal.Style = terminal.default_style()
-    let st_hot: terminal.Style = terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_BOLD }
-    let st_cur: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_BLACK }, bg: .Ansi { idx: terminal.ANSI_WHITE }, attr: terminal.ATTR_NONE }
-    let st_cur_hot: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_BLACK }, bg: .Ansi { idx: terminal.ANSI_WHITE }, attr: terminal.ATTR_BOLD }
-    let st_mark: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_GREEN }, bg: .Default, attr: terminal.ATTR_BOLD }
-    let st_mark_hot: terminal.Style = terminal.Style { fg: .Ansi { idx: terminal.ANSI_GREEN }, bg: .Default, attr: terminal.ATTR_UNDERLINE }
-    let st_dim: terminal.Style = terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_DIM }
-    let paint: Paint = Paint { norm: st_norm, hot: st_hot, cur: st_cur, cur_hot: st_cur_hot, mark: st_mark, mark_hot: st_mark_hot, dim: st_dim }
+    // the theme: every --color spec in order, then NO_COLOR (an explicit
+    // --color beats the environment)
+    let no_color_env: bool = match std.sys.Env.var("NO_COLOR") {
+        .Some(v) => !v.is_empty()
+        .None => false
+    }
+    let theme: Theme = theme_from_cli(cli, no_color_env)
+    let paint: Paint = paint_of(theme)
     let vp: Viewport = Viewport { cols: cols, rows: rows }
 
     // the committed list: the identity of the line count while the startup
@@ -312,6 +340,9 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         MatchList.Ranked { ids: ids_of(ranked.view_of()) }
     }
     let st: State = State {
+        cursor: query.len(),
+        tac: cli.tac,
+        no_sort: cli.no_sort,
         query: query,
         list: list,
         rh: new_result_history(),
@@ -366,7 +397,7 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
             let budget_end: u64 = terminal.Host.now(host) + PUMP_BUDGET_NS
             let pumping: bool = true
             while pumping {
-                let n: i64 = terminal.Host.read_from(mut stdin_host, 0, budget_end, mut inbuf.items.slice_mut(0u64, STDIN_BUF))
+                let n: i64 = stdin_pipe_read(budget_end, mut inbuf.items.slice_mut(0u64, STDIN_BUF))
                 if n > 0 {
                     pumped_data = true
                     let cnt: u64 = n.to_u64()
@@ -493,7 +524,6 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
     }
 
     let _ : i32 = terminal.Host.close(move host)
-    let _ : i32 = terminal.Host.close(move stdin_host)
     close_tty(move tty_fd)
     let _ : SurvivorCache = std.sync.Mutex.into_inner(move cache)
     profile_write(prof)
@@ -516,6 +546,33 @@ struct Paint {
     pub mark: terminal.Style
     pub mark_hot: terminal.Style
     pub dim: terminal.Style
+    pub prompt: terminal.Style
+    pub query: terminal.Style
+    pub border: terminal.Style
+    pub header: terminal.Style
+    pub pointer: terminal.Style
+    /// Black-and-white theme: input colors are suppressed too (`--ansi`
+    /// draws plain when this is set).
+    pub bw: bool = false
+}
+
+/// Builds the frame's styles from a resolved theme.
+fn paint_of(theme: Theme) -> Paint {
+    Paint {
+        norm: terminal.Style { fg: to_terminal_color(theme.fg), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_NONE },
+        hot: terminal.Style { fg: to_terminal_color(theme.hl), bg: to_terminal_color(theme.bg), attr: theme.hl_attr },
+        cur: terminal.Style { fg: to_terminal_color(theme.fg_cur), bg: to_terminal_color(theme.bg_cur), attr: terminal.ATTR_NONE },
+        cur_hot: terminal.Style { fg: to_terminal_color(theme.hl_cur), bg: to_terminal_color(theme.bg_cur), attr: theme.hl_cur_attr },
+        mark: terminal.Style { fg: to_terminal_color(theme.marker), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_BOLD },
+        mark_hot: terminal.Style { fg: to_terminal_color(theme.marker), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_UNDERLINE },
+        dim: terminal.Style { fg: to_terminal_color(theme.info), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_DIM },
+        prompt: terminal.Style { fg: to_terminal_color(theme.prompt), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_NONE },
+        query: terminal.Style { fg: to_terminal_color(theme.query), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_NONE },
+        border: terminal.Style { fg: to_terminal_color(theme.border), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_NONE },
+        header: terminal.Style { fg: to_terminal_color(theme.header), bg: to_terminal_color(theme.bg), attr: terminal.ATTR_NONE },
+        pointer: terminal.Style { fg: to_terminal_color(theme.pointer), bg: to_terminal_color(theme.bg_cur), attr: terminal.ATTR_NONE },
+        bw: theme.bw,
+    }
 }
 
 /// How often the keyboard is polled while a ranking generation is in flight:
@@ -531,50 +588,177 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
     let rows: u16 = vp.rows
     let g_rows: u64 = rows.to_u64()
     let g_cols: u64 = cols.to_u64()
-    st.list_rows = if g_rows >= 3u64 { g_rows - 2u64 } else { g_rows - 1u64 }
+
+    // the work area inside the border (a border needs room for itself)
+    let box_border: bool = (cli.border is .Rounded | .Sharp) && g_cols >= 2u64 && g_rows >= 3u64
+    let h_border: bool = cli.border is .Horizontal && g_cols >= 1u64 && g_rows >= 3u64
+    let x0: u64 = if box_border { 1u64 } else { 0u64 }
+    let y0: u64 = if box_border || h_border { 1u64 } else { 0u64 }
+    let w: u64 = if box_border { g_cols - 2u64 } else { g_cols }
+    let h: u64 = if box_border || h_border { g_rows - 2u64 } else { g_rows }
+    let rev_layout: bool = cli.layout is .Reverse
+
+    // row budget: the prompt always, the counter with three or more rows,
+    // and the header line when one is set — a row of its own under the
+    // prompt in reverse, appended after the counter in default
+    let has_header: bool = cli.header is .Some(hd0) && !hd0.is_empty()
+    let hdr: u64 = if has_header && rev_layout { 1u64 } else { 0u64 }
+    let info: u64 = if h >= 3u64 { 1u64 } else { 0u64 }
+    st.list_rows = if h >= 1u64 + hdr + info { h - 1u64 - hdr - info } else { 0u64 }
     constrain(mut st)
 
-    // clear the whole grid, then paint prompt / list / info
-    terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: 0u16, y: 0u16, w: cols, h: rows }, std.text.Char(' '), paint.norm)
-    let after_prompt: u64 = terminal.put_str(mut screen.grid, 0u64, 0u64, cli.prompt, paint.norm)
-    let q_end: u64 = terminal.put_str(mut screen.grid, after_prompt, 0u64, st.query, paint.norm)
-    if q_end < g_cols {
-        terminal.put_char(mut screen.grid, q_end, 0u64, std.text.Char(' '), paint.cur)
+    // clear the work area, then paint border / prompt / header / list / info
+    terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: x0.to_u16(), y: y0.to_u16(), w: w.to_u16(), h: h.to_u16() }, std.text.Char(' '), paint.norm)
+    if box_border {
+        draw_box_border(mut screen.grid, cli.border, x0, y0, w, h, paint.border)
+    } else if h_border {
+        draw_h_border(mut screen.grid, g_cols, y0, h, paint.border)
     }
 
+    // the prompt row: top in reverse layout, bottom in default layout
+    let prompt_row: u64 = if rev_layout { y0 } else { y0 + h - 1u64 }
+    let q_limit: u64 = x0 + w
+    let after_prompt: u64 = terminal.put_str(mut screen.grid, x0, prompt_row, cli.prompt, paint.prompt)
+    // the edit cursor: text before it in the query style, the scalar under
+    // it in the cursor style, the rest after; past the end, a blank cell
+    let cur: u64 = if st.cursor <= st.query.len() && st.query.is_char_boundary(st.cursor) { st.cursor } else { st.query.len() }
+    if cur >= st.query.len() {
+        let room: u64 = if q_limit > after_prompt { q_limit - after_prompt } else { 0u64 }
+        let e: u64 = terminal.put_str_clipped(mut screen.grid, after_prompt, prompt_row, room, st.query, paint.query)
+        if e < q_limit {
+            terminal.put_char(mut screen.grid, e, prompt_row, std.text.Char(' '), paint.cur)
+        }
+    } else {
+        let mid: u64 = char_end(st.query, cur)
+        let room1: u64 = if q_limit > after_prompt { q_limit - after_prompt } else { 0u64 }
+        let e1: u64 = terminal.put_str_range(mut screen.grid, after_prompt, prompt_row, room1, st.query, 0u64, cur, paint.query)
+        let room2: u64 = if q_limit > e1 { q_limit - e1 } else { 0u64 }
+        let e2: u64 = terminal.put_str_range(mut screen.grid, e1, prompt_row, room2, st.query, cur, mid, paint.cur)
+        let room3: u64 = if q_limit > e2 { q_limit - e2 } else { 0u64 }
+        let _ : u64 = terminal.put_str_range(mut screen.grid, e2, prompt_row, room3, st.query, mid, st.query.len(), paint.query)
+    }
+
+    // the header line below the prompt (reverse layout only; default appends
+    // it to the counter row below)
+    if has_header && rev_layout && h >= 2u64 {
+        if cli.header is .Some(hd) {
+            terminal.put_str_clipped(mut screen.grid, x0, y0 + 1u64, w, hd, paint.header)
+        }
+    }
+
+    // the list: top-down from under the prompt in reverse, bottom-up with
+    // the best match nearest the prompt in default
+    let ansi_on: bool = cli.ansi && !paint.bw
     let total: u64 = lines_count(lines)
     let shown: u64 = cur_len(st)
+    let ptr_w: u64 = std.num.max<u64>(std.num.max<u64>(ui.tokens.str_width_with(cli.pointer, screen.grid.width_method), ui.tokens.str_width_with(cli.marker, screen.grid.width_method)), 2u64)
+    let text_col: u64 = x0 + ptr_w
+    let text_cols: u64 = if q_limit > text_col { q_limit - text_col } else { 0u64 }
+    let list_top: u64 = if rev_layout { y0 + 1u64 + hdr } else { y0 + h - 2u64 - info }
     for r in 0..st.list_rows {
         let idx: u64 = st.top + r
         if idx >= shown {
             break
         }
+        let row_y: u64 = if rev_layout { list_top + r } else { list_top - r }
         let li: u64 = cur_gid(st, idx)
         let is_cur: bool = idx == st.pos
         let is_mark: bool = st.marked.contains(li)
-        let ptr: str = if is_cur { "> " } else if is_mark { "+ " } else { "  " }
         let base: terminal.Style = if is_cur { paint.cur } else if is_mark { paint.mark } else { paint.norm }
         let hot: terminal.Style = if is_cur { paint.cur_hot } else if is_mark { paint.mark_hot } else { paint.hot }
-        terminal.put_str(mut screen.grid, 0u64, 1u64 + r, ptr, base)
-        if li >> 12 < lines.chunks.len() {
-            let line: view str = line_view(lines, li)
-            draw_line_runs(mut screen.grid, 1u64 + r, 2u64, g_cols - 2u64, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+        let ptr_style: terminal.Style = if is_cur { paint.pointer } else if is_mark { paint.mark } else { paint.norm }
+        if is_cur {
+            // the selection bar spans the whole row (fzf-style), not just
+            // the text: blank cells in the current style first, text over
+            terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: x0.to_u16(), y: row_y.to_u16(), w: w.to_u16(), h: 1u16 }, std.text.Char(' '), paint.cur)
+            terminal.put_str(mut screen.grid, x0, row_y, cli.pointer, ptr_style)
+        } else if is_mark {
+            terminal.put_str(mut screen.grid, x0, row_y, cli.marker, ptr_style)
         } else {
-            // the open slab's line: one owned copy of just this line
-            let line: str = line_staging_str(lines, li)
-            draw_line_runs(mut screen.grid, 1u64 + r, 2u64, g_cols - 2u64, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+            terminal.put_str(mut screen.grid, x0, row_y, "  ", ptr_style)
+        }
+        if text_cols > 0u64 {
+            if li >> 12 < lines.chunks.len() {
+                let line: view str = line_view(lines, li)
+                let raw_opt: Option<view str> = if ansi_on { line_ansi_view(lines, li) } else { .None }
+                match raw_opt {
+                    .Some(raw) => draw_ansi_line_runs(mut screen.grid, row_y, text_col, text_cols, line, raw, st.query, cli.exact, cli.case_mode, mut m, base, hot, is_cur)
+                    .None => draw_line_runs(mut screen.grid, row_y, text_col, text_cols, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+                }
+            } else {
+                // the open slab's line: one owned copy of just this line
+                let line: str = line_staging_str(lines, li)
+                let raw_opt: Option<str> = if ansi_on { line_ansi_staging_str(lines, li) } else { .None }
+                match raw_opt {
+                    .Some(raw) => draw_ansi_line_runs(mut screen.grid, row_y, text_col, text_cols, line, raw, st.query, cli.exact, cli.case_mode, mut m, base, hot, is_cur)
+                    .None => draw_line_runs(mut screen.grid, row_y, text_col, text_cols, line, st.query, cli.exact, cli.case_mode, mut m, base, hot)
+                }
+            }
         }
     }
 
-    if g_rows >= 3u64 {
-        let info: str = if cli.multi && st.marked.len() > 0u64 {
+    // the counter row: last in reverse, above the prompt in default (the
+    // header follows the counter in default)
+    if info == 1u64 {
+        let info_row: u64 = if rev_layout { y0 + h - 1u64 } else { y0 + h - 2u64 }
+        let counter: str = if cli.multi && st.marked.len() > 0u64 {
             "  ${shown}/${total} (${st.marked.len()})"
         } else {
             "  ${shown}/${total}"
         }
-        terminal.put_str(mut screen.grid, 0u64, g_rows - 1u64, info, paint.dim)
+        let after: u64 = terminal.put_str(mut screen.grid, x0, info_row, counter, paint.dim)
+        if has_header && !rev_layout {
+            if cli.header is .Some(hd) && after + 1u64 < q_limit {
+                terminal.put_str_clipped(mut screen.grid, after + 1u64, info_row, q_limit - after - 1u64, hd, paint.header)
+            }
+        }
     }
     screen.present(rev)
+}
+
+/// A full box frame around the work area `(x0, y0, w, h)`: rounded or sharp
+/// corners, horizontal bars and vertical sides in the border style.
+fn draw_box_border(mut g: terminal.Grid, style: BorderStyle, x0: u64, y0: u64, w: u64, h: u64, st: terminal.Style) {
+    let rounded: bool = style is .Rounded
+    let tl: str = if rounded { "╭" } else { "┌" }
+    let tr: str = if rounded { "╮" } else { "┐" }
+    let bl: str = if rounded { "╰" } else { "└" }
+    let br: str = if rounded { "╯" } else { "┘" }
+    let side: str = "│"
+    let bar: str = "─"
+    let top: u64 = y0 - 1u64
+    let bot: u64 = y0 + h
+    let left: u64 = x0 - 1u64
+    let right: u64 = x0 + w
+    terminal.put_str(mut g, left, top, tl, st)
+    terminal.put_str(mut g, right, top, tr, st)
+    terminal.put_str(mut g, left, bot, bl, st)
+    terminal.put_str(mut g, right, bot, br, st)
+    let c: u64 = x0
+    while c < right {
+        terminal.put_str(mut g, c, top, bar, st)
+        terminal.put_str(mut g, c, bot, bar, st)
+        c += 1u64
+    }
+    let rrow: u64 = y0
+    while rrow < bot {
+        terminal.put_str(mut g, left, rrow, side, st)
+        terminal.put_str(mut g, right, rrow, side, st)
+        rrow += 1u64
+    }
+}
+
+/// Just a horizontal line over and under the work area.
+fn draw_h_border(mut g: terminal.Grid, cols: u64, y0: u64, h: u64, st: terminal.Style) {
+    let bar: str = "─"
+    let top: u64 = y0 - 1u64
+    let bot: u64 = y0 + h
+    let c: u64 = 0u64
+    while c < cols {
+        terminal.put_str(mut g, c, top, bar, st)
+        terminal.put_str(mut g, c, bot, bar, st)
+        c += 1u64
+    }
 }
 
 /// Fits the screen to a new terminal size; false when it is too small to draw.
@@ -672,7 +856,7 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
     scope {
         let t = fork {
             let ts: u64 = std.perf.now_ns()
-            let runs: Vec<ChunkRun> = rank_chunks_cached(lines, q, exact, case_mode, n, CHUNK_LINES, chunks, base, cache)
+            let runs: Vec<ChunkRun> = rank_chunks_cached_opt(lines, q, exact, case_mode, n, CHUNK_LINES, chunks, base, cache, cli.no_sort, cli.tac)
             let served: u64 = cache.with { mut c: SurvivorCache => c.served }
             ChunkRuns { runs: runs, start_ns: ts, end_ns: std.perf.now_ns(), served: served }
         }
@@ -764,7 +948,7 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
                     fork_ns = cr.start_ns - t0
                     body_ns = cr.end_ns - cr.start_ns
                     let runs: Vec<ChunkRun> = move cr.runs
-                    let mt: MergeTimes = merge_into(move runs, lines, CHUNK_LINES, mut spare_ranked, mut spare_ids)
+                    let mt: MergeTimes = merge_into_opt(move runs, lines, CHUNK_LINES, mut spare_ranked, mut spare_ids, cli.no_sort, cli.tac)
                     merge_ns = std.perf.now_ns() - t0 - rank_ns
                     merge_detail = "fill ${mt.fill_ns} groups ${mt.groups_ns} sort ${mt.sort_ns} place ${mt.place_ns} scatter ${mt.scatter_ns} ids ${mt.ids_ns}"
                     cache_detail = "base '${base}' served ${cr.served - served0} of ${chunks} chunks, ${cache_bytes(cache)} bytes"
@@ -847,6 +1031,41 @@ fn close_tty(move tty_fd: Option<std.os.Fd>) needs { std.sys.Fs, std.sys.Stdio }
     }
 }
 
+/// One deadline-aware read of the data pipe on fd 0 — `poll(2)` then
+/// `read(2)`, free of the terminal package's input decoder. That decoder is
+/// what keyboard input needs, but on the data pipe it ran the key parser
+/// over every corpus byte after an ESC (a second per 40 MB of colored
+/// input). `> 0` data, `0` nothing before `deadline_ns`, `< 0` end of input
+/// or error. POSIX (bzf ships Linux); `EINTR` reads as "nothing yet" so the
+/// pump simply tries again.
+fn stdin_pipe_read(deadline_ns: u64, mut dest: [u8]) -> i64 needs { std.os.Libc } {
+    let now: u64 = std.perf.now_ns()
+    let left_ms: i32 = if deadline_ns == 0u64 {
+        -1i32
+    } else if now >= deadline_ns {
+        0i32
+    } else {
+        let ns: u64 = deadline_ns - now
+        let ms: u64 = (ns + 999999u64) / 1000000u64
+        if ms > 2147483646u64 { 2147483646u64 } else { ms }.to_i32()
+    }
+    let fds: std.os.PollBatch = std.os.poll_batch(0, std.os.POLLIN)
+    let rdy: i32 = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), left_ms) catch {
+        std.os.Errno { code: c } => if c == std.os.EINTR { 0i32 } else { return -1i64 }
+    }
+    if rdy <= 0 {
+        // timeout (or EINTR): nothing this round
+        return 0i64
+    }
+    let n: i64 = std.os.Libc.read(0, mut dest) catch {
+        std.os.Errno { code: c } => if c == std.os.EINTR { 0i64 } else { return -1i64 }
+    }
+    if n <= 0i64 {
+        return -1i64
+    }
+    n
+}
+
 /// Draws `line` at `(col0, row)` with matched spans in `hot` and the rest in `base`.
 fn draw_line_runs(mut g: terminal.Grid, row: u64, col0: u64, max_cols: u64, line: str, query: str, exact: bool, case_mode: fuzzy.CaseMode, mut m: fuzzy.Matcher, base: terminal.Style, hot: terminal.Style) {
     let spots: Vec<u64> = highlight_spots_mode(mut m, query, line, exact, case_mode)
@@ -874,6 +1093,66 @@ fn draw_line_runs(mut g: terminal.Grid, row: u64, col0: u64, max_cols: u64, line
     }
 }
 
+/// The `--ansi` twin of [[draw_line_runs]]: `plain` is what matching and
+/// highlighting see, `raw` the same line with its original escapes, and one
+/// linear walk draws both — every visible byte advances `plain_off`, every
+/// control advances only the raw cursor (applying SGR state when it is one),
+/// and runs of equal style are drawn as one `put_str_range`. The walk IS the
+/// strip, so the two texts cannot drift apart.
+priv fn draw_ansi_line_runs(mut g: terminal.Grid, row: u64, col0: u64, max_cols: u64, plain: str, raw: str, query: str, exact: bool, case_mode: fuzzy.CaseMode, mut m: fuzzy.Matcher, base: terminal.Style, hot: terminal.Style, is_cur: bool) {
+    let spots: Vec<u64> = highlight_spots_mode(mut m, query, plain, exact, case_mode)
+    let runs: Vec<Run> = highlight_runs(spots.view_of(), plain)
+    let b: [u8] = raw
+    let n: u64 = raw.len()
+    let limit: u64 = col0 + max_cols
+    let col: u64 = col0
+    let st: AnsiStyle = ansi_style_new()
+    let run_i: u64 = 0u64
+    let plain_off: u64 = 0u64
+    let i: u64 = 0u64
+    let seg_from: u64 = 0u64
+    let seg_style: terminal.Style = base
+    let have_seg: bool = false
+    while i < n {
+        if ansi.is_control(b, i) {
+            if have_seg && i > seg_from && col < limit {
+                col = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, i, seg_style)
+            }
+            have_seg = false
+            let end: u64 = ansi.sequence_end(b, i)
+            match sgr_param_span(b, i, end) {
+                .Some((lo, hi)) => {
+                    st = apply_sgr(st, b[lo..hi])
+                }
+                .None => ()
+            }
+            i = end
+        } else {
+            while run_i < runs.len() && plain_off >= runs[run_i].to {
+                run_i += 1u64
+            }
+            let in_run: bool = run_i < runs.len() && plain_off >= runs[run_i].from
+            let style: terminal.Style = ansi_cell_style(st, base, hot, in_run, is_cur)
+            if !have_seg {
+                seg_from = i
+                seg_style = style
+                have_seg = true
+            } else if style != seg_style {
+                if col < limit {
+                    col = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, i, seg_style)
+                }
+                seg_from = i
+                seg_style = style
+            }
+            plain_off += 1u64
+            i += 1u64
+        }
+    }
+    if have_seg && seg_from < n && col < limit {
+        let _ : u64 = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, n, seg_style)
+    }
+}
+
 /// Whether a key consumes current results (selection or movement), so queued edits must rank first.
 fn ranks_before_key(kc: u32, km: u8, multi: bool) -> bool {
     let ctrl: bool = (km & terminal.MOD_CTRL) != 0u8
@@ -888,7 +1167,7 @@ fn ranks_before_key(kc: u32, km: u8, multi: bool) -> bool {
     if bare && (kc == terminal.KEY_UP || kc == terminal.KEY_DOWN || kc == terminal.KEY_PAGE_UP || kc == terminal.KEY_PAGE_DOWN || kc == terminal.KEY_HOME || kc == terminal.KEY_END) {
         return true
     }
-    (kc == 'p' || kc == 'k' || kc == 'n' || kc == 'j') && ctrl
+    (kc == 'p' || kc == 'n' || kc == 'j') && ctrl
 }
 
 /// Refreshes the ranking after a drained key batch (step 1C + step 2): a
@@ -947,7 +1226,7 @@ fn refresh_pending(mut st: State, mut rk: Ranker, mut m: fuzzy.Matcher, lines: L
             rerank_commit(mut st, mut rk, mut m, lines, n, exact, false)
             return true
         }
-        rank_fresh(mut m, st.query, lines, from, count, exact, mut rk)
+        rank_fresh(mut m, st.query, lines, from, count, exact, st.no_sort, st.tac, mut rk)
         rk.ranked_upto = n
         let cur: MatchList = MatchList.Identity { count: 0u32 }
         std.mem.swap(mut st.list, mut cur)
@@ -981,7 +1260,7 @@ fn serve_cached(mut st: State, mut rk: Ranker, slot: u64, n: u64) -> () {
 /// cursor and the startup-query flag); a streaming re-rank keeps both.
 priv fn rerank_commit(mut st: State, mut rk: Ranker, mut m: fuzzy.Matcher, lines: Lines, n: u64, exact: bool, is_edit: bool) -> () {
     let r: Vec<Scored> = std.mem.take(mut rk.ranked)
-    rank_scored_into(mut m, st.query, lines, 0u64, n, exact, mut r)
+    rank_scored_into_opt(mut m, st.query, lines, 0u64, n, exact, st.no_sort, st.tac, mut r)
     rk.ranked = r
     rk.ranked_upto = n
     rk.ranked_valid = true
@@ -1040,54 +1319,120 @@ fn handle_key(mut st: State, kc: u32, km: u8, cli: Cli) {
     } else if (kc == 'g' || kc == 'q') && ctrl {
         st.code = 130u8
         st.running = false
+    } else if kc == 'a' && ctrl {
+        st.cursor = 0u64
+    } else if kc == 'e' && ctrl {
+        st.cursor = st.query.len()
+    } else if (kc == 'b' && ctrl) || (kc == terminal.KEY_LEFT && bare) {
+        st.cursor = cursor_left(st.query, st.cursor)
+    } else if (kc == 'f' && ctrl) || (kc == terminal.KEY_RIGHT && bare) {
+        st.cursor = cursor_right(st.query, st.cursor)
     } else if kc == 'u' && ctrl {
-        if st.query.len() > 0u64 {
-            st.query = ""
+        // readline: delete from line start to cursor (the whole query when
+        // the cursor sits at the end, exactly the old whole-query clear)
+        if st.cursor > 0u64 {
+            st.query = st.query[st.cursor..st.query.len()].clone()
+            st.cursor = 0u64
+            st.dirty = true
+        }
+    } else if kc == 'k' && ctrl {
+        // readline kill-line: delete from cursor to line end
+        if st.cursor < st.query.len() {
+            st.query = st.query[0u64..st.cursor].clone()
             st.dirty = true
         }
     } else if kc == 'w' && ctrl {
-        if st.query.len() > 0u64 {
-            st.query = drop_last_word(st.query)
+        let t_nq_nc: (str, u64) = delete_word_before_cursor(st.query, st.cursor)
+        let nq: str = t_nq_nc.0
+        let nc: u64 = t_nq_nc.1
+        if nc != st.cursor {
+            st.query = nq
+            st.cursor = nc
+            st.dirty = true
+        }
+    } else if (kc == 'd' && ctrl) || (kc == terminal.KEY_DELETE && bare) {
+        let nq: str = delete_at_cursor(st.query, st.cursor)
+        if nq.len() != st.query.len() {
+            st.query = nq
             st.dirty = true
         }
     } else if kc == terminal.KEY_BACKSPACE && bare {
-        if st.query.len() > 0u64 {
-            st.query = drop_last_char(st.query)
+        let t_nq_nc: (str, u64) = delete_before_cursor(st.query, st.cursor)
+        let nq: str = t_nq_nc.0
+        let nc: u64 = t_nq_nc.1
+        if nc != st.cursor {
+            st.query = nq
+            st.cursor = nc
             st.dirty = true
         }
-    } else if kc == terminal.KEY_UP && bare {
-        if st.pos > 0u64 {
-            st.pos -= 1u64
+    } else if kc == terminal.KEY_UP && bare || kc == 'p' && ctrl {
+        // up the screen: toward worse matches in default layout (the list
+        // is drawn bottom-up), toward the best in reverse
+        if cli.layout is .Default {
+            if st.pos + 1u64 < cur_len(st) {
+                st.pos += 1u64
+            }
+        } else {
+            if st.pos > 0u64 {
+                st.pos -= 1u64
+            }
         }
-    } else if kc == terminal.KEY_DOWN && bare {
-        if st.pos + 1u64 < cur_len(st) {
-            st.pos += 1u64
-        }
-    } else if (kc == 'p' || kc == 'k') && ctrl {
-        if st.pos > 0u64 {
-            st.pos -= 1u64
-        }
-    } else if (kc == 'n' || kc == 'j') && ctrl {
-        if st.pos + 1u64 < cur_len(st) {
-            st.pos += 1u64
+    } else if kc == terminal.KEY_DOWN && bare || (kc == 'n' || kc == 'j') && ctrl {
+        if cli.layout is .Default {
+            if st.pos > 0u64 {
+                st.pos -= 1u64
+            }
+        } else {
+            if st.pos + 1u64 < cur_len(st) {
+                st.pos += 1u64
+            }
         }
     } else if kc == terminal.KEY_PAGE_UP && bare {
-        if st.pos >= st.list_rows {
-            st.pos -= st.list_rows
+        // a page up the screen
+        if cli.layout is .Default {
+            if cur_len(st) > 0u64 {
+                let np: u64 = st.pos + st.list_rows
+                let n: u64 = cur_len(st)
+                st.pos = if np < n { np } else { n - 1u64 }
+            }
+        } else {
+            if st.pos >= st.list_rows {
+                st.pos -= st.list_rows
+            } else {
+                st.pos = 0u64
+            }
+        }
+    } else if kc == terminal.KEY_PAGE_DOWN && bare {
+        if cli.layout is .Default {
+            if st.pos >= st.list_rows {
+                st.pos -= st.list_rows
+            } else {
+                st.pos = 0u64
+            }
+        } else {
+            if cur_len(st) > 0u64 {
+                let np: u64 = st.pos + st.list_rows
+                let n: u64 = cur_len(st)
+                st.pos = if np < n { np } else { n - 1u64 }
+            }
+        }
+    } else if kc == terminal.KEY_HOME && bare {
+        // the top of the screen: the last match in default layout
+        if cli.layout is .Default {
+            if cur_len(st) > 0u64 {
+                st.pos = cur_len(st) - 1u64
+            }
         } else {
             st.pos = 0u64
         }
-    } else if kc == terminal.KEY_PAGE_DOWN && bare {
-        if cur_len(st) > 0u64 {
-            let np: u64 = st.pos + st.list_rows
-            let n: u64 = cur_len(st)
-            st.pos = if np < n { np } else { n - 1u64 }
-        }
-    } else if kc == terminal.KEY_HOME && bare {
-        st.pos = 0u64
     } else if kc == terminal.KEY_END && bare {
-        if cur_len(st) > 0u64 {
-            st.pos = cur_len(st) - 1u64
+        // the bottom of the screen: nearest the prompt
+        if cli.layout is .Default {
+            st.pos = 0u64
+        } else {
+            if cur_len(st) > 0u64 {
+                st.pos = cur_len(st) - 1u64
+            }
         }
     } else if kc == terminal.KEY_TAB && cli.multi {
         if st.pos < cur_len(st) {
@@ -1110,7 +1455,11 @@ fn handle_key(mut st: State, kc: u32, km: u8, cli: Cli) {
             }
         }
     } else if bare && kc >= 32u32 && kc != 127u32 {
-        st.query.push_scalar(kc)
+        let t_nq_nc: (str, u64) = insert_scalar_at(st.query, st.cursor, kc)
+        let nq: str = t_nq_nc.0
+        let nc: u64 = t_nq_nc.1
+        st.query = nq
+        st.cursor = nc
         st.dirty = true
     }
 }

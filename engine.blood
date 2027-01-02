@@ -1,6 +1,25 @@
 namespace bzf
 
 /// Command-line options parsed from argv (an fzf-compatible subset).
+/// Where the prompt sits on screen. `Reverse` (the bzf default) keeps the
+/// prompt on top and the list below it, best match first; `Default` is
+/// fzf's own default — prompt at the bottom, the best match in the list row
+/// closest to it.
+@derive(Copy)
+pub enum Layout {
+    Reverse
+    Default
+}
+
+/// The frame drawn around the list area.
+@derive(Copy)
+pub enum BorderStyle {
+    None
+    Rounded
+    Sharp
+    Horizontal
+}
+
 struct Cli {
     pub help: bool = false
     pub version: bool = false
@@ -14,6 +33,16 @@ struct Cli {
     pub multi: bool = false
     pub height: u16 = 0u16
     pub prompt: str = "> "
+    /// Every `--color` spec (applied in order onto the default theme).
+    pub color: Vec<str> = []
+    pub layout: Layout = .Reverse
+    pub border: BorderStyle = .None
+    pub header: Option<str> = .None
+    pub pointer: str = "> "
+    pub marker: str = "+ "
+    pub tac: bool = false
+    pub no_sort: bool = false
+    pub ansi: bool = false
 }
 
 /// One highlighted byte span `[from, to)` inside a line, on UTF-8 char boundaries.
@@ -48,6 +77,24 @@ fn parse_height(v: str) -> Option<u16> {
         return .None
     }
     .Some(n.to_u16())
+}
+
+fn parse_layout(v: str) -> Option<Layout> {
+    match v {
+        "default" => .Some(.Default)
+        "reverse" => .Some(.Reverse)
+        _ => .None
+    }
+}
+
+fn parse_border(v: str) -> Option<BorderStyle> {
+    match v {
+        "none" => .Some(.None)
+        "rounded" => .Some(.Rounded)
+        "sharp" => .Some(.Sharp)
+        "horizontal" => .Some(.Horizontal)
+        _ => .None
+    }
 }
 
 pub fn parse_cli(args: [str]) -> Cli {
@@ -105,6 +152,18 @@ pub fn parse_cli(args: [str]) -> Cli {
                 .Some(v) => { c.prompt = v; i += 2u64 }
                 .None => { c.bad = .Some("missing value after --prompt"); i = n }
             }
+        } else if a == "--color" {
+            match value_arg(args, i) {
+                .Some(v) => {
+                    // validate now (the UI resolves the specs again)
+                    let probe: Theme = theme_default()
+                    match apply_color_spec(mut probe, v) {
+                        .Ok(_) => { c.color.push(v); i += 2u64 }
+                        .Err(msg) => { c.bad = .Some("bad --color value: ${msg}"); i = n }
+                    }
+                }
+                .None => { c.bad = .Some("missing value after --color"); i = n }
+            }
         } else if a.starts_with("--query=") {
             c.query = after_eq(a, "--query")
             i += 1u64
@@ -119,6 +178,74 @@ pub fn parse_cli(args: [str]) -> Cli {
             i += 1u64
         } else if a.starts_with("--prompt=") {
             c.prompt = after_eq(a, "--prompt")
+            i += 1u64
+        } else if a.starts_with("--color=") {
+            let v: str = after_eq(a, "--color")
+            let probe: Theme = theme_default()
+            match apply_color_spec(mut probe, v) {
+                .Ok(_) => { c.color.push(v) }
+                .Err(msg) => { c.bad = .Some("bad --color value: ${msg}") }
+            }
+            i += 1u64
+        } else if a == "--ansi" {
+            c.ansi = true
+            i += 1u64
+        } else if a == "--tac" {
+            c.tac = true
+            i += 1u64
+        } else if a == "--no-sort" {
+            c.no_sort = true
+            i += 1u64
+        } else if a == "--layout" {
+            match value_arg(args, i) {
+                .Some(v) => {
+                    match parse_layout(v) {
+                        .Some(l) => { c.layout = l; i += 2u64 }
+                        .None => { c.bad = .Some("bad --layout value: ${v} (default|reverse)"); i = n }
+                    }
+                }
+                .None => { c.bad = .Some("missing value after --layout"); i = n }
+            }
+        } else if a.starts_with("--layout=") {
+            let v: str = after_eq(a, "--layout")
+            match parse_layout(v) {
+                .Some(l) => { c.layout = l }
+                .None => { c.bad = .Some("bad --layout value: ${v} (default|reverse)") }
+            }
+            i += 1u64
+        } else if a == "--border" {
+            c.border = .Rounded
+            i += 1u64
+        } else if a.starts_with("--border=") {
+            let v: str = after_eq(a, "--border")
+            match parse_border(v) {
+                .Some(b) => { c.border = b }
+                .None => { c.bad = .Some("bad --border value: ${v} (rounded|sharp|horizontal|none)") }
+            }
+            i += 1u64
+        } else if a == "--header" {
+            match value_arg(args, i) {
+                .Some(v) => { c.header = .Some(v); i += 2u64 }
+                .None => { c.bad = .Some("missing value after --header"); i = n }
+            }
+        } else if a.starts_with("--header=") {
+            c.header = .Some(after_eq(a, "--header"))
+            i += 1u64
+        } else if a == "--pointer" {
+            match value_arg(args, i) {
+                .Some(v) => { c.pointer = v; i += 2u64 }
+                .None => { c.bad = .Some("missing value after --pointer"); i = n }
+            }
+        } else if a.starts_with("--pointer=") {
+            c.pointer = after_eq(a, "--pointer")
+            i += 1u64
+        } else if a == "--marker" {
+            match value_arg(args, i) {
+                .Some(v) => { c.marker = v; i += 2u64 }
+                .None => { c.bad = .Some("missing value after --marker"); i = n }
+            }
+        } else if a.starts_with("--marker=") {
+            c.marker = after_eq(a, "--marker")
             i += 1u64
         } else {
             c.bad = .Some("unknown option: ${a}")
@@ -149,6 +276,18 @@ pub struct TextChunk {
     pub has_cr: bool
 }
 
+/// One sealed slab's ANSI side (`--ansi`): the colored raw of the slab's
+/// lines that had any escape, in one `str` (invalid bytes shadowed like the
+/// plain text, byte-length-preserving), with per-line spans `[offsets[i],
+/// offsets[i+1])` — a line with no escape takes no bytes (`offsets[i] ==
+/// offsets[i+1]`, read as `.None`). No separator is stored: the span is the
+/// line's content, with the same one-trailing-`'\r'` rule the plain view
+/// applies.
+pub struct AnsiChunk {
+    pub raw: str
+    pub offsets: Vec<u32>
+}
+
 /// The whole input as sealed slabs. There is no whole-input `raw` buffer: for
 /// valid lines the shadow bytes ARE the input, and the original bytes of
 /// malformed lines are the only thing kept twice (in `overrides`, empty on
@@ -164,6 +303,22 @@ pub struct Lines {
     pub staging: std.bytes.Bytes
     pub staging_offsets: Vec<u32>
     pub staging_used: u64
+    /// `--ansi`: when false (the default) none of the ansi fields below is
+    /// ever touched — no escape scan, no allocation, the hot path unchanged.
+    pub ansi_mode: bool = false
+    /// Sealed ANSI slabs, parallel to `chunks` (empty while `ansi_mode` is
+    /// false).
+    pub ansi_chunks: Vec<Option<AnsiChunk>> = []
+    /// The open slab's ANSI bytes: the colored raw of staged lines that had
+    /// escapes (a slab with none seals as `.None`).
+    pub staging_ansi: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Per staged line: where its colored raw starts in `staging_ansi`
+    /// (parallel to `staging_offsets`).
+    pub staging_ansi_offsets: Vec<u32> = []
+    /// The `--ansi` open tail: raw input bytes of the still-incomplete line
+    /// (an escape sequence split across stdin chunks is completed here
+    /// before its line is sealed). Always empty while `ansi_mode` is false.
+    pub staging_raw: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 /// The empty input, before anything arrives.
@@ -176,6 +331,13 @@ pub fn empty_lines() -> Lines {
         staging_offsets: [],
         staging_used: 0u64,
     }
+}
+
+/// The empty input with `--ansi` chosen: `empty_lines()` stays the default
+/// (and the tests' and `rank_bench`'s constructor), this is the feeder
+/// `main` opens.
+pub fn empty_lines_with(ansi: bool) -> Lines {
+    Lines { ansi_mode: ansi, ..empty_lines() }
 }
 
 /// The total number of sealed lines.
@@ -222,6 +384,57 @@ fn staging_bounds(lines: Lines, gid: u64) -> (u64, u64) {
 pub fn line_staging_str(lines: Lines, gid: u64) -> str {
     let b: (u64, u64) = staging_bounds(lines, gid)
     lines.staging.to_str_range(b.0, b.1) ?? "?"
+}
+
+/// Line `gid`'s colored raw text, sealed chunks only — the ansi-mode twin of
+/// `line_view`, with the same one-trailing-`'\r'` rule. `.None` without
+/// `--ansi`, for a slab that held no escape at all, or for a line that had
+/// none (the caller draws those with the plain `draw_line_runs`).
+pub fn line_ansi_view(lines: Lines, gid: u64) -> Option<view str> {
+    if !lines.ansi_mode {
+        return .None
+    }
+    let s: u64 = gid >> 12
+    if s >= lines.ansi_chunks.len() {
+        return .None
+    }
+    match lines.ansi_chunks[s] {
+        .None => .None
+        .Some(c) => {
+            let l: u64 = gid & SLAB_MASK
+            let a: u64 = c.offsets[l].to_u64()
+            let b: u64 = c.offsets[l + 1u64].to_u64()
+            if a == b {
+                return .None
+            }
+            if b > a && c.raw.byte(b - 1u64) == '\r' {
+                .Some(c.raw[a..b - 1u64])
+            } else {
+                .Some(c.raw[a..b])
+            }
+        }
+    }
+}
+
+/// The open slab's colored raw for line `gid`, as one owned copy (the
+/// ansi-mode twin of `line_staging_str`); `.None` on the same terms as
+/// [[line_ansi_view]].
+pub fn line_ansi_staging_str(lines: Lines, gid: u64) -> Option<str> {
+    if !lines.ansi_mode {
+        return .None
+    }
+    let l: u64 = gid & SLAB_MASK
+    let n_off: u64 = lines.staging_ansi_offsets.len()
+    if l >= n_off {
+        return .None
+    }
+    let a: u64 = lines.staging_ansi_offsets[l].to_u64()
+    let b: u64 = if l + 1u64 < n_off { lines.staging_ansi_offsets[l + 1u64].to_u64() } else { lines.staging_ansi.len() }
+    if a == b {
+        return .None
+    }
+    let b2: u64 = if b > a && lines.staging_ansi.byte(b - 1u64) == '\r' { b - 1u64 } else { b }
+    .Some(lines.staging_ansi.to_str_range(a, b2) ?? "?")
 }
 
 /// Line `gid`'s shadow bytes — what matching scores and highlights: the
@@ -282,6 +495,30 @@ pub fn split_lines_bytes(move data: Vec<u8>) -> Lines {
 /// lines were added. Same semantics as `split_lines_bytes` on the same bytes.
 pub fn feed_chunk(mut lines: Lines, chunk: [u8]) -> u64 {
     let before: u64 = lines.sealed
+    if lines.ansi_mode {
+        // raw bytes buffer in one open-tail buffer; each complete line is
+        // sealed after stripping (an escape split across chunks completes
+        // here first), and the buffer keeps only the open tail afterwards
+        lines.staging_raw.push_bytes(chunk)
+        let aend: u64 = lines.staging_raw.len()
+        let at: u64 = 0u64
+        while at < aend {
+            let nl: u64 = std.bytes.find_byte(lines.staging_raw.view_of(), at, aend, '\n')
+            if nl >= aend {
+                break
+            }
+            seal_line_ansi(mut lines, at, nl)
+            at = nl + 1u64
+        }
+        lines.staging_raw.consume(at)
+        // every staged line's bytes end here (the open tail lives in
+        // staging_raw, never in staging)
+        lines.staging_used = lines.staging.len()
+        while lines.staging_offsets.len() >= SLAB_LINES {
+            finalize_chunk(mut lines)
+        }
+        return lines.sealed - before
+    }
     lines.staging.push_bytes(chunk)
     let at: u64 = lines.staging_used
     let end: u64 = lines.staging.len()
@@ -307,6 +544,25 @@ pub fn feed_chunk(mut lines: Lines, chunk: [u8]) -> u64 {
 /// stays reserved once loading is over.
 pub fn feed_eof(mut lines: Lines) -> u64 {
     let before: u64 = lines.sealed
+    if lines.ansi_mode {
+        // a nonempty raw open tail is the final line (no trailing '\n' of
+        // its own: one is appended, the slab invariant)
+        if lines.staging_raw.len() > 0u64 {
+            lines.staging_raw.push_byte('\n')
+            seal_line_ansi(mut lines, 0u64, lines.staging_raw.len() - 1u64)
+        }
+        lines.staging_used = lines.staging.len()
+        if lines.staging_offsets.len() > 0u64 {
+            finalize_chunk(mut lines)
+        }
+        lines.staging = std.bytes.Bytes.new()
+        lines.staging_offsets = []
+        lines.staging_used = 0u64
+        lines.staging_ansi = std.bytes.Bytes.new()
+        lines.staging_ansi_offsets = []
+        lines.staging_raw = std.bytes.Bytes.new()
+        return lines.sealed - before
+    }
     let tail_from: u64 = lines.staging_used
     if lines.staging.len() > tail_from {
         lines.staging.push_byte('\n')
@@ -321,6 +577,54 @@ pub fn feed_eof(mut lines: Lines) -> u64 {
     lines.staging_offsets = []
     lines.staging_used = 0u64
     lines.sealed - before
+}
+
+/// Seals the ansi-mode line occupying `staging_raw[start, nl)`: strips one
+/// trailing `'\r'`, then stores the line twice — the plain stripped text in
+/// `staging` (what matching, highlighting and printing see; invalid bytes
+/// shadowed with their originals in `overrides`, exactly `seal_line`'s rule)
+/// and, when the line held any escape, its colored raw in `staging_ansi`
+/// (shadowed too when invalid, byte-length-preserving, so the draw-time walk
+/// stays aligned with the plain text: the plain IS this walk's output).
+priv fn seal_line_ansi(mut lines: Lines, start: u64, nl: u64) {
+    let end: u64 = nl
+    if end > start && lines.staging_raw.byte(end - 1u64) == '\r' {
+        end -= 1u64
+    }
+    let raw_line: [u8] = lines.staging_raw.view_range(start, end)
+    let ctrl: bool = has_ansi(raw_line)
+    let plain_from: u64 = lines.staging.len()
+    lines.staging_ansi_offsets.push(lines.staging_ansi.len().to_u32())
+    if ctrl {
+        if (try std.bytes.validate_utf8(raw_line)).is_ok() {
+            lines.staging_ansi.push_bytes(raw_line)
+            strip_into(raw_line, mut lines.staging)
+        } else {
+            // the stored raw is the shadow (length-preserving); the plain is
+            // the walk of that same shadow, and the override keeps the
+            // stripped ORIGINAL bytes for byte-exact printing
+            let shadow: Vec<u8> = shadow_bytes(raw_line)
+            lines.staging_ansi.push_bytes(shadow.view_of())
+            strip_into(shadow.view_of(), mut lines.staging)
+            let orig: Vec<u8> = strip_to_vec(raw_line)
+            if !((try std.bytes.validate_utf8(orig.view_of())).is_ok()) {
+                lines.overrides.insert(lines.sealed.to_u32(), orig)
+            }
+        }
+    } else {
+        lines.staging.push_bytes(raw_line)
+    }
+    lines.staging.push_byte('\n')
+    let plain_line: [u8] = lines.staging.view_range(plain_from, lines.staging.len() - 1u64)
+    if !((try std.bytes.validate_utf8(plain_line)).is_ok()) {
+        // byte-exact printing later: the line's original bytes
+        lines.overrides.insert(lines.sealed.to_u32(), plain_line.to_vec())
+        // same-length shadow in place, so the slab stays valid UTF-8
+        let shadow: Vec<u8> = shadow_bytes(plain_line)
+        lines.staging.copy_from_slice(plain_from, shadow.view_of(), 0u64, shadow.len())
+    }
+    lines.staging_offsets.push(plain_from.to_u32())
+    lines.sealed += 1u64
 }
 
 /// Seals the line occupying staging `[start, nl)`: strips one trailing
@@ -393,6 +697,37 @@ fn finalize_chunk(mut lines: Lines) {
         has_non_ascii: has_non_ascii,
         has_cr: has_cr,
     })
+    if lines.ansi_mode {
+        // the slab's ANSI bytes end where the next still-staged line begins
+        // (or, with none left, at the buffer's end); a slab with no escape
+        // at all seals as `.None`
+        let a_used: u64 = if have > n { lines.staging_ansi_offsets[n].to_u64() } else { lines.staging_ansi.len() }
+        if a_used == 0u64 {
+            lines.ansi_chunks.push(.None)
+        } else {
+            let a_exact: std.bytes.Bytes = std.bytes.Bytes.with_capacity(a_used)
+            a_exact.push_bytes(lines.staging_ansi.view_range(0u64, a_used))
+            let a_raw: str = a_exact.into_str_lossy()
+            let a_off: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
+            let ai: u64 = 0u64
+            while ai < n {
+                a_off.push(lines.staging_ansi_offsets[ai])
+                ai += 1u64
+            }
+            a_off.push(a_used.to_u32())
+            lines.ansi_chunks.push(.Some(AnsiChunk { raw: a_raw, offsets: a_off }))
+        }
+        lines.staging_ansi.consume(a_used)
+        let a_keep: u64 = have - n
+        if a_keep > 0u64 {
+            let ak: u64 = 0u64
+            while ak < a_keep {
+                lines.staging_ansi_offsets[ak] = (lines.staging_ansi_offsets[n + ak].to_u64() - a_used).to_u32()
+                ak += 1u64
+            }
+        }
+        lines.staging_ansi_offsets.truncate(a_keep)
+    }
     // the rest stays: leftover lines' offsets shift down, the buffer drops
     // the sealed prefix (the open tail moves to its start)
     let keep: u64 = have - n
@@ -480,7 +815,15 @@ fn utf8_valid_seq_len(d: [u8], i: u64) -> u64 {
 }
 
 /// The input line indices the query keeps, best first.
-pub fn ranked_ids(mut m: fuzzy.Matcher, query: str, lines: Lines, exact: bool) -> Vec<u32> {
+priv fn ranked_ids(mut m: fuzzy.Matcher, query: str, lines: Lines, exact: bool) -> Vec<u32> {
+    ranked_ids_opt(mut m, query, lines, exact, false, false)
+}
+
+/// `ranked_ids` with the order flags: `no_sort` keeps input order (gid
+/// ascending) instead of `rank_lines` order, and `tac` flips the final
+/// tie-break to gid descending (fzf's `--tac`, which reverses the input
+/// before ranking).
+priv fn ranked_ids_opt(mut m: fuzzy.Matcher, query: str, lines: Lines, exact: bool, no_sort: bool, tac: bool) -> Vec<u32> {
     let n: u64 = lines.sealed
     if query.is_empty() {
         let all: Vec<u32> = Vec.with_capacity<u32>(n)
@@ -494,7 +837,9 @@ pub fn ranked_ids(mut m: fuzzy.Matcher, query: str, lines: Lines, exact: bool) -
     let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
     let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
     let rows: Vec<Row> = rank_rows(mut m, m.mode, terms.view_of(), lines, 0u64, n)
-    sort_rows(mut rows)
+    if !no_sort {
+        sort_rows_opt(mut rows, tac)
+    }
     let ids: Vec<u32> = Vec.with_capacity<u32>(rows.len())
     for r in rows.view_of() {
         ids.push(r.index)
@@ -798,9 +1143,22 @@ pub fn rank_scored(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, co
     out
 }
 
+/// `rank_scored` with the order flags (see [[rank_scored_into_opt]]).
+priv fn rank_scored_opt(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, no_sort: bool, tac: bool) -> Vec<Scored> {
+    let out: Vec<Scored> = []
+    rank_scored_into_opt(mut m, query, lines, from, count, exact, no_sort, tac, mut out)
+    out
+}
+
 /// `rank_scored` refilling the caller's buffer in place (clear + push: the
 /// buffer and its capacity are reused across refreshes, no allocator churn).
-pub fn rank_scored_into(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, mut out: Vec<Scored>) -> () {
+priv fn rank_scored_into(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, mut out: Vec<Scored>) -> () {
+    rank_scored_into_opt(mut m, query, lines, from, count, exact, false, false, mut out)
+}
+
+/// `rank_scored_into` with the order flags (`no_sort` keeps gid order,
+/// `tac` flips the tie-break; see [[ranked_ids_opt]]).
+priv fn rank_scored_into_opt(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, no_sort: bool, tac: bool, mut out: Vec<Scored>) -> () {
     out.clear()
     let n: u64 = lines.sealed
     if from >= n || count == 0u64 {
@@ -818,7 +1176,9 @@ pub fn rank_scored_into(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u6
     let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
     let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
     let rows: Vec<Row> = rank_rows(mut m, m.mode, terms.view_of(), lines, from, to)
-    sort_rows(mut rows)
+    if !no_sort {
+        sort_rows_opt(mut rows, tac)
+    }
     for r in rows.view_of() {
         out.push(Scored { score: r.score, len: r.len, gid: (from + r.index.to_u64()).to_u32() })
     }
@@ -826,19 +1186,33 @@ pub fn rank_scored_into(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u6
 
 /// Whether `a` sorts before `b` in `rank_lines` order.
 fn scored_before(a: Scored, b: Scored) -> bool {
+    scored_before_opt(a, b, false)
+}
+
+/// [[scored_before]] with `tac`: the final gid tie-break flips to descending.
+fn scored_before_opt(a: Scored, b: Scored, tac: bool) -> bool {
     if a.score != b.score {
         return a.score > b.score
     }
     if a.len != b.len {
         return a.len < b.len
     }
-    a.gid < b.gid
+    if tac {
+        a.gid > b.gid
+    } else {
+        a.gid < b.gid
+    }
 }
 
 /// Merges two `rank_lines`-ordered lists into one: identical to ranking their
 /// union at once (gid is unique, so every tie is fully determined).
-@overflow(wrap)
 pub fn merge_scored(a: [Scored], b: [Scored]) -> Vec<Scored> {
+    merge_scored_opt(a, b, false)
+}
+
+/// [[merge_scored]] with the `tac` tie-break flipped.
+@overflow(wrap)
+priv fn merge_scored_opt(a: [Scored], b: [Scored], tac: bool) -> Vec<Scored> {
     let out: Vec<Scored> = Vec.with_capacity<Scored>(a.len() + b.len())
     let i: u64 = 0u64
     let j: u64 = 0u64
@@ -851,7 +1225,7 @@ pub fn merge_scored(a: [Scored], b: [Scored]) -> Vec<Scored> {
         } else if i >= na {
             out.push(b[j])
             j += 1u64
-        } else if scored_before(a[i], b[j]) {
+        } else if scored_before_opt(a[i], b[j], tac) {
             out.push(a[i])
             i += 1u64
         } else {
@@ -868,8 +1242,13 @@ pub fn merge_scored(a: [Scored], b: [Scored]) -> Vec<Scored> {
 /// fresh allocation (capacity grows geometrically only). Identical result to
 /// `merge_scored`: the caller's committed buffer is reused, so an incremental
 /// refresh never allocates a second full-size list while the old one is alive.
+priv fn merge_scored_into(mut a: Vec<Scored>, b: [Scored]) -> () {
+    merge_scored_into_opt(mut a, b, false)
+}
+
+/// [[merge_scored_into]] with the `tac` tie-break flipped.
 @overflow(wrap)
-pub fn merge_scored_into(mut a: Vec<Scored>, b: [Scored]) -> () {
+priv fn merge_scored_into_opt(mut a: Vec<Scored>, b: [Scored], tac: bool) -> () {
     let n: u64 = a.len()
     let m: u64 = b.len()
     let total: u64 = n + m
@@ -891,7 +1270,7 @@ pub fn merge_scored_into(mut a: Vec<Scored>, b: [Scored]) -> () {
         } else if ai < 0i64 {
             a[oi.to_u64()] = b[bi.to_u64()]
             bi -= 1i64
-        } else if scored_before(a[ai.to_u64()], b[bi.to_u64()]) {
+        } else if scored_before_opt(a[ai.to_u64()], b[bi.to_u64()], tac) {
             // a is the earlier match: b takes the last slot
             a[oi.to_u64()] = b[bi.to_u64()]
             bi -= 1i64
@@ -962,15 +1341,25 @@ fn span_len(lines: Lines, gid: u64) -> u64 {
 }
 
 /// `rank_lines` order over stretches: score descending, then the shorter
-/// line; a shared key keeps chunk order, which is gid order.
-fn grouped_before(a: Grouped, b: Grouped) -> std.Ordering {
+/// line; a shared key keeps chunk order, which is gid order. With `tac` the
+/// chunk tie-break flips (the input was reversed), matching the flipped
+/// tie-break inside every chunk's run.
+fn grouped_before_opt(a: Grouped, b: Grouped, tac: bool) -> std.Ordering {
     if a.g.score != b.g.score {
         return if a.g.score > b.g.score { .Less } else { .Greater }
     }
     if a.g.len != b.g.len {
         return if a.g.len < b.g.len { .Less } else { .Greater }
     }
-    if a.chunk == b.chunk { .Equal } else if a.chunk < b.chunk { .Less } else { .Greater }
+    if a.chunk == b.chunk {
+        .Equal
+    } else if tac {
+        if a.chunk > b.chunk { .Less } else { .Greater }
+    } else if a.chunk < b.chunk {
+        .Less
+    } else {
+        .Greater
+    }
 }
 
 /// Places ordered chunk runs (run `c` = `rank_lines` on chunk `c`, whose
@@ -985,8 +1374,20 @@ fn grouped_before(a: Grouped, b: Grouped) -> std.Ordering {
 /// committed, one spare) never faults in fresh pages per keystroke. All the
 /// arithmetic is counters and offsets bounded by the u32 line cap, so the
 /// function runs under wrapping arithmetic (no checked-overflow branches).
-@overflow(wrap)
 pub fn merge_into(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64, mut ranked: Vec<Scored>, mut ids: Vec<u32>) -> MergeTimes needs { std.tasks.Tasks } {
+    merge_into_opt(move runs, lines, chunk_lines, mut ranked, mut ids, false, false)
+}
+
+/// [[merge_into]] with the order flags. `no_sort` skips the stretch sort and
+/// the scatter entirely: every run is already in gid order (the workers
+/// skipped their sort), so the merge is one linear concatenation of chunk 0's
+/// run, chunk 1's, ... into `ranked` and `ids` — O(N) with no comparisons.
+/// `tac` (with sorting on) flips the stretch comparator, matching the flipped
+/// tie-break inside every chunk's run. Wrapping keeps the scatter loop free
+/// of checked-overflow branches (all arithmetic is counters and offsets
+/// bounded by the u32 line cap).
+@overflow(wrap)
+priv fn merge_into_opt(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64, mut ranked: Vec<Scored>, mut ids: Vec<u32>, no_sort: bool, tac: bool) -> MergeTimes needs { std.tasks.Tasks } {
     let t0: u64 = std.perf.now_ns()
     ranked.clear()
     ids.clear()
@@ -997,6 +1398,21 @@ pub fn merge_into(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64, mut 
     }
     if total == 0u64 {
         return MergeTimes { fill_ns: std.perf.now_ns() - t0, groups_ns: 0u64, sort_ns: 0u64, place_ns: 0u64, scatter_ns: 0u64, ids_ns: 0u64 }
+    }
+    if no_sort {
+        // one linear pass: runs are in gid order, chunks are in gid ranges
+        ranked.reserve(total - ranked.len())
+        ids.reserve(total - ids.len())
+        for c in 0..k {
+            let base: u64 = c * chunk_lines
+            for r in runs[c].run.view_of() {
+                let gid: u64 = base + r.index
+                ranked.push(Scored { score: score_i32(r.score), len: span_len(lines, gid).to_u32(), gid: gid.to_u32() })
+                ids.push(gid.to_u32())
+            }
+        }
+        let t1n: u64 = std.perf.now_ns()
+        return MergeTimes { fill_ns: t1n - t0, groups_ns: 0u64, sort_ns: 0u64, place_ns: 0u64, scatter_ns: 0u64, ids_ns: 0u64 }
     }
     let blank: Scored = Scored { score: 0i32, len: 0u32, gid: 0u32 }
     let i: u64 = 0u64
@@ -1016,7 +1432,7 @@ pub fn merge_into(move runs: Vec<ChunkRun>, lines: Lines, chunk_lines: u64, mut 
         }
     }
     let t2: u64 = std.perf.now_ns()
-    flat.sort_by { (a: Grouped, b: Grouped) -> std.Ordering => grouped_before(a, b) }
+    flat.sort_by { (a: Grouped, b: Grouped) -> std.Ordering => grouped_before_opt(a, b, tac) }
     let t3: u64 = std.perf.now_ns()
     // stretches of one key are contiguous and in chunk order after the sort:
     // the first gets the key's base, each next one continues where the
@@ -1158,6 +1574,11 @@ pub fn chunk_count(end: u64, chunk_lines: u64) -> u64 {
 /// `rank_lines` returned them. Workers notice cancellation between chunks; a
 /// cancelled call's runs are never merged.
 pub fn rank_chunks(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
+    rank_chunks_opt(lines, query, exact, case_mode, upto, chunk_lines, chunks, false, false)
+}
+
+/// [[rank_chunks]] with the order flags passed through to every chunk.
+priv fn rank_chunks_opt(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64, no_sort: bool, tac: bool) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
     let n: u64 = lines_count(lines)
     let end: u64 = if upto < n { upto } else { n }
     let workers: u64 = rank_workers(chunks)
@@ -1168,8 +1589,9 @@ pub fn rank_chunks(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseM
         let from: u64 = c * chunk_lines
         let count: u64 = if from + chunk_lines > end { end - from } else { chunk_lines }
         let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
-        let run: Vec<fuzzy.Ranked> = rank_chunk(mut m, query, lines, from, count, exact)
-        let groups: Vec<Group> = groups_of(run.view_of(), from, lines)
+        let run: Vec<fuzzy.Ranked> = rank_chunk_opt(mut m, query, lines, from, count, exact, no_sort, tac)
+        // no_sort's merge never reads the groups: skip the stretch scan
+        let groups: Vec<Group> = if no_sort { [] } else { groups_of(run.view_of(), from, lines) }
         ChunkRun { run: run, groups: groups }
     })
 }
@@ -1257,8 +1679,9 @@ fn ws_width_before(d: [u8], lo: u64, hi: u64) -> u64 {
 /// The multi-term path's edge trimming, replicated: leading Unicode
 /// White_Space is trimmed for Prefix/Whole and trailing for Suffix/Whole,
 /// disabled on an edge where the needle itself starts or ends with
-/// whitespace.
-fn trim_for(kind: fuzzy.TermKind, needle: [u8], line: [u8]) -> [u8] {
+/// whitespace. Returns the trimmed byte bounds `[lo, hi)` so a caller that
+/// slices the line keeps the span's true offsets in the untrimmed line.
+fn trim_bounds_for(kind: fuzzy.TermKind, needle: [u8], line: [u8]) -> (u64, u64) {
     let n: u64 = needle.len
     let left: bool = kind is fuzzy.TermKind.Prefix | fuzzy.TermKind.Whole && ws_width_at(needle, 0u64, n) == 0u64
     let right: bool = kind is fuzzy.TermKind.Suffix | fuzzy.TermKind.Whole && ws_width_before(needle, 0u64, n) == 0u64
@@ -1282,7 +1705,12 @@ fn trim_for(kind: fuzzy.TermKind, needle: [u8], line: [u8]) -> [u8] {
             hi -= w
         }
     }
-    line[lo..hi]
+    (lo, hi)
+}
+
+fn trim_for(kind: fuzzy.TermKind, needle: [u8], line: [u8]) -> [u8] {
+    let b: (u64, u64) = trim_bounds_for(kind, needle, line)
+    line[b.0..b.1]
 }
 
 /// Where a term's kind sits in a line.
@@ -1352,13 +1780,26 @@ struct Row {
 }
 
 fn row_before(a: Row, b: Row) -> std.Ordering {
+    row_before_opt(a, b, false)
+}
+
+/// [[row_before]] with `tac`: the input-order tie-break flips to descending.
+fn row_before_opt(a: Row, b: Row, tac: bool) -> std.Ordering {
     if a.score != b.score {
         return if a.score > b.score { .Less } else { .Greater }
     }
     if a.len != b.len {
         return if a.len < b.len { .Less } else { .Greater }
     }
-    if a.index == b.index { .Equal } else if a.index < b.index { .Less } else { .Greater }
+    if a.index == b.index {
+        .Equal
+    } else if tac {
+        if a.index > b.index { .Less } else { .Greater }
+    } else if a.index < b.index {
+        .Less
+    } else {
+        .Greater
+    }
 }
 
 /// `rank_lines`' own output sort, ported: the two counting-sort shortcuts
@@ -1366,8 +1807,19 @@ fn row_before(a: Row, b: Row) -> std.Ordering {
 /// boundary-value i32 scores (span up to 2^32) cannot wrap; the function's
 /// arithmetic is otherwise counters and bucket sums, all bounded, so it runs
 /// under wrapping arithmetic.
+priv fn sort_rows(mut rows: Vec<Row>) {
+    sort_rows_opt(mut rows, false)
+}
+
+/// [[sort_rows]] with `tac`: the counting-sort shortcuts scan their input in
+/// reverse so their stability yields gid-descending ties (what the flipped
+/// comparator would order), and the comparator fallback flips its last key.
+/// Wrapping is a correctness requirement here, not only a branch-skip: the
+/// counting paths bucket by `max - score` over sign-extended u64s, which
+/// wraps whenever the span crosses zero (mixed positive and negative
+/// scores, which long fuzzy gaps do produce).
 @overflow(wrap)
-fn sort_rows(mut rows: Vec<Row>) {
+fn sort_rows_opt(mut rows: Vec<Row>, tac: bool) {
     let n: u64 = rows.len()
     if n == 0u64 {
         return
@@ -1399,11 +1851,22 @@ fn sort_rows(mut rows: Vec<Row>) {
             acc += c
         }
         let out: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
-        for i in 0..n {
-            let r: Row = rv[i]
-            let d: u64 = cnt[r.len.to_u64()]
-            cnt[r.len.to_u64()] = d + 1u64
-            out[d] = r
+        if tac {
+            let i: u64 = n
+            while i > 0u64 {
+                i -= 1u64
+                let r: Row = rv[i]
+                let d: u64 = cnt[r.len.to_u64()]
+                cnt[r.len.to_u64()] = d + 1u64
+                out[d] = r
+            }
+        } else {
+            for i in 0..n {
+                let r: Row = rv[i]
+                let d: u64 = cnt[r.len.to_u64()]
+                cnt[r.len.to_u64()] = d + 1u64
+                out[d] = r
+            }
         }
         rows = out
         return
@@ -1431,11 +1894,22 @@ fn sort_rows(mut rows: Vec<Row>) {
             sa += c
         }
         let tmp: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
-        for i in 0..n {
-            let r: Row = rv[i]
-            let d: u64 = lcnt[r.len.to_u64()]
-            lcnt[r.len.to_u64()] = d + 1u64
-            tmp[d] = r
+        if tac {
+            let i: u64 = n
+            while i > 0u64 {
+                i -= 1u64
+                let r: Row = rv[i]
+                let d: u64 = lcnt[r.len.to_u64()]
+                lcnt[r.len.to_u64()] = d + 1u64
+                tmp[d] = r
+            }
+        } else {
+            for i in 0..n {
+                let r: Row = rv[i]
+                let d: u64 = lcnt[r.len.to_u64()]
+                lcnt[r.len.to_u64()] = d + 1u64
+                tmp[d] = r
+            }
         }
         let tv: [Row] = tmp.view_of()
         let out: Vec<Row> = Vec.filled<Row>(n, rv[0u64])
@@ -1449,7 +1923,7 @@ fn sort_rows(mut rows: Vec<Row>) {
         rows = out
         return
     }
-    rows.sort_by { (a: Row, b: Row) -> std.Ordering => row_before(a, b) }
+    rows.sort_by { (a: Row, b: Row) -> std.Ordering => row_before_opt(a, b, tac) }
 }
 
 fn needle_pure_ascii(needle: [u8]) -> bool {
@@ -1763,7 +2237,7 @@ priv fn cache_store_locked(mut c: SurvivorCache, ci: u64, query: str, run: [fuzz
 /// `rank_chunk` restricted to `survivors` (ascending positions inside the
 /// chunk that starts at `from`): the run the whole-chunk rank gives, because
 /// every line the query could match is among the survivors.
-fn rank_survivors(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, survivors: [u32], exact: bool) -> Vec<fuzzy.Ranked> {
+priv fn rank_survivors(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, survivors: [u32], exact: bool, no_sort: bool, tac: bool) -> Vec<fuzzy.Ranked> {
     if survivors.len() == 0u64 {
         return []
     }
@@ -1781,7 +2255,9 @@ fn rank_survivors(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, sur
         }
         i += 1u64
     }
-    sort_rows(mut rows)
+    if !no_sort {
+        sort_rows_opt(mut rows, tac)
+    }
     let out: Vec<fuzzy.Ranked> = Vec.with_capacity<fuzzy.Ranked>(rows.len())
     for r in rows.view_of() {
         out.push(fuzzy.Ranked { index: r.index.to_u64(), score: r.score.to_i64() })
@@ -1921,7 +2397,13 @@ pub fn history_push(mut history: Vec<(str, u64)>, query: str, count: u64) {
 /// chunk that was ranked to completion gets an entry only once the whole
 /// generation is known not to have been cancelled. The partial last chunk is
 /// never cached.
-pub fn rank_chunks_cached(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64, base: str, cache: std.sync.Mutex<SurvivorCache>) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
+priv fn rank_chunks_cached(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64, base: str, cache: std.sync.Mutex<SurvivorCache>) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
+    rank_chunks_cached_opt(lines, query, exact, case_mode, upto, chunk_lines, chunks, base, cache, false, false)
+}
+
+/// [[rank_chunks_cached]] with the order flags passed through to every chunk
+/// (served survivors and fresh scans rank alike).
+priv fn rank_chunks_cached_opt(lines: Lines, query: str, exact: bool, case_mode: fuzzy.CaseMode, upto: u64, chunk_lines: u64, chunks: u64, base: str, cache: std.sync.Mutex<SurvivorCache>, no_sort: bool, tac: bool) -> Vec<ChunkRun> needs { std.tasks.Tasks } {
     let n: u64 = lines_count(lines)
     let end: u64 = if upto < n { upto } else { n }
     let workers: u64 = rank_workers(chunks)
@@ -1956,11 +2438,12 @@ pub fn rank_chunks_cached(lines: Lines, query: str, exact: bool, case_mode: fuzz
         let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
         // no lock: the survivors were snapshotted before the workers ran
         let run: Vec<fuzzy.Ranked> = if full && c < full_chunks && serving[c] is .Some(survivors) {
-            rank_survivors(mut m, query, lines, from, survivors.view_of(), exact)
+            rank_survivors(mut m, query, lines, from, survivors.view_of(), exact, no_sort, tac)
         } else {
-            rank_chunk(mut m, query, lines, from, count, exact)
+            rank_chunk_opt(mut m, query, lines, from, count, exact, no_sort, tac)
         }
-        let groups: Vec<Group> = groups_of(run.view_of(), from, lines)
+        // no_sort's merge never reads the groups: skip the stretch scan
+        let groups: Vec<Group> = if no_sort { [] } else { groups_of(run.view_of(), from, lines) }
         ChunkRun { run: run, groups: groups }
     })
     // one write lock, after the workers finish: the whole generation's
@@ -1998,7 +2481,13 @@ pub struct ChunkRuns {
 }
 
 /// `rank_lines` on `count` shadow lines from global id `from` (limit 0).
-pub fn rank_chunk(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool) -> Vec<fuzzy.Ranked> {
+priv fn rank_chunk(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool) -> Vec<fuzzy.Ranked> {
+    rank_chunk_opt(mut m, query, lines, from, count, exact, false, false)
+}
+
+/// [[rank_chunk]] with the order flags: `no_sort` keeps the scan's gid order
+/// (input order, so the merge concatenates), `tac` flips the tie-break.
+priv fn rank_chunk_opt(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, count: u64, exact: bool, no_sort: bool, tac: bool) -> Vec<fuzzy.Ranked> {
     let n: u64 = lines.sealed
     if from >= n || count == 0u64 {
         return []
@@ -2019,7 +2508,9 @@ pub fn rank_chunk(mut m: fuzzy.Matcher, query: str, lines: Lines, from: u64, cou
     } else {
         rank_rows(mut m, m.mode, terms.view_of(), lines, from, to)
     }
-    sort_rows(mut rows)
+    if !no_sort {
+        sort_rows_opt(mut rows, tac)
+    }
     let out: Vec<fuzzy.Ranked> = Vec.with_capacity<fuzzy.Ranked>(rows.len())
     for r in rows.view_of() {
         out.push(fuzzy.Ranked { index: r.index.to_u64(), score: r.score.to_i64() })
@@ -2036,78 +2527,53 @@ pub fn ids_of(scored: [Scored]) -> Vec<u32> {
     out
 }
 
-/// The plain (unprefixed, unescaped) fuzzy terms of a query, the terms worth highlighting.
-pub fn plain_terms(query: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let at: u64 = 0u64
-    let going: bool = true
-    while going {
-        match fuzzy.next_query_token(query, at) {
-            .Some(t) => {
-                at = t.end
-                if !t.has_escape && term_is_plain(query, t.start, t.end) {
-                    out.push(query[t.start..t.end].clone())
-                }
-            }
-            .None => going = false
-        }
-    }
-    out
-}
-
-fn term_is_plain(query: str, from: u64, to: u64) -> bool {
-    if from >= to {
-        return false
-    }
-    let first: u8 = query.byte(from)
-    if first == '\'' || first == '^' || first == '!' || first == '$' {
-        return false
-    }
-    if query.byte(to - 1u64) == '$' {
-        return false
-    }
-    true
-}
-
-/// Matched byte positions for `line`: exact substrings in --exact mode, fuzzy positions otherwise.
-fn highlight_spots_mode(mut m: fuzzy.Matcher, query: str, line: str, exact: bool, case_mode: fuzzy.CaseMode) -> Vec<u64> {
-    if !exact {
-        return highlight_spots(mut m, query, line)
-    }
+/// Matched byte positions in `line` for every positive term of `query`
+/// (fuzzy terms through `match_indices`, anchored terms — `'exact`, `'boundary'`,
+/// `^prefix`, `suffix$`, `^whole$` — through `anchored_span` on the edge-trimmed
+/// slice, with the span offset back into the untrimmed line). Negated terms are
+/// never highlighted; an empty query or line highlights nothing.
+pub fn highlight_spots_mode(mut m: fuzzy.Matcher, query: str, line: str, exact: bool, case_mode: fuzzy.CaseMode) -> Vec<u64> {
     let spots: Vec<u64> = []
-    let terms: Vec<str> = plain_terms(query)
+    if query.is_empty() || line.is_empty() {
+        return spots
+    }
+    let mode: fuzzy.QueryMode = if exact { .Exact } else { .Fuzzy }
+    let terms: Vec<fuzzy.Term> = fuzzy.parse_terms(query, mode)
     for t in terms.view_of() {
-        let fold: fuzzy.CaseFold = fuzzy.fold_of(case_mode, t)
-        let slot: fuzzy.AnchorSlot = fuzzy.AnchorSlot.new(t, fold)
-        match m.anchored_span(slot, line, .Exact) {
-            .Some(sp) => {
-                for p in sp.start..sp.end {
-                    spots.push(p)
+        if t.negate || t.text.is_empty() {
+            continue
+        }
+        if t.kind is fuzzy.TermKind.Fuzzy {
+            match m.match_indices(t.text, line) {
+                .Some(mt) => {
+                    for p in mt.positions.view_of() {
+                        spots.push(p)
+                    }
                 }
+                .None => ()
             }
-            .None => ()
+        } else {
+            let fold: fuzzy.CaseFold = fuzzy.fold_of(case_mode, t.text)
+            let slot: fuzzy.AnchorSlot = fuzzy.AnchorSlot.new(t.text, fold)
+            let bounds: (u64, u64) = trim_bounds_for(t.kind, t.text, line)
+            let sliced: str = line[bounds.0..bounds.1]
+            match m.anchored_span(slot, sliced, anchor_of(t.kind)) {
+                .Some(sp) => {
+                    for p in sp.start..sp.end {
+                        spots.push(bounds.0 + p)
+                    }
+                }
+                .None => ()
+            }
         }
     }
     spots.sort()
     dedupe_u64(spots)
 }
 
-/// Sorted, deduped matched byte positions in `line` for the query's plain terms.
-pub fn highlight_spots(mut m: fuzzy.Matcher, query: str, line: str) -> Vec<u64> {
-    let spots: Vec<u64> = []
-    let terms: Vec<str> = plain_terms(query)
-    for t in terms.view_of() {
-        match m.match_indices(t, line) {
-            .Some(mt) => {
-                for p in mt.positions.view_of() {
-                    spots.push(p)
-                }
-            }
-            .None => ()
-        }
-    }
-    spots.sort()
-    dedupe_u64(spots)
+/// Convenience wrapper for smart/fuzzy mode (keeps existing test callers working).
+priv fn highlight_spots(mut m: fuzzy.Matcher, query: str, line: str) -> Vec<u64> {
+    highlight_spots_mode(mut m, query, line, false, m.mode)
 }
 
 pub fn dedupe_u64(v: Vec<u64>) -> Vec<u64> {
@@ -2166,7 +2632,7 @@ pub fn char_end(s: str, from: u64) -> u64 {
 }
 
 /// Drops the last char (one full UTF-8 scalar) of the query.
-pub fn drop_last_char(q: str) -> str {
+priv fn drop_last_char(q: str) -> str {
     let n: u64 = q.len()
     if n == 0u64 {
         return ""
@@ -2199,4 +2665,61 @@ pub fn drop_last_word(q: str) -> str {
 
 fn is_ws_scalar(c: u32) -> bool {
     c == ' ' || c == '\t'
+}
+
+/// Moves the cursor one UTF-8 scalar left (byte offset stays on a char boundary).
+pub fn cursor_left(q: str, cursor: u64) -> u64 {
+    if cursor == 0u64 {
+        return 0u64
+    }
+    std.text.char_start_before(q, cursor)
+}
+
+/// Moves the cursor one UTF-8 scalar right.
+pub fn cursor_right(q: str, cursor: u64) -> u64 {
+    if cursor >= q.len() {
+        return q.len()
+    }
+    char_end(q, cursor)
+}
+
+/// Inserts scalar `kc` at byte offset `cursor`; returns the new query and cursor.
+pub fn insert_scalar_at(q: str, cursor: u64, kc: u32) -> (str, u64) {
+    let mid: str = ""
+    mid.push_scalar(kc)
+    let out: str = q[0u64..cursor].clone()
+    out.push(mid)
+    let next_cursor: u64 = out.len()
+    out.push(q[cursor..q.len()])
+    (out, next_cursor)
+}
+
+/// Deletes the UTF-8 scalar before `cursor` (Backspace); returns the new query and cursor.
+pub fn delete_before_cursor(q: str, cursor: u64) -> (str, u64) {
+    if cursor == 0u64 {
+        return (q.clone(), 0u64)
+    }
+    let cut: u64 = std.text.char_start_before(q, cursor)
+    let out: str = q[0u64..cut].clone()
+    out.push(q[cursor..q.len()])
+    (out, cut)
+}
+
+/// Deletes the UTF-8 scalar at `cursor` (Delete / ctrl-d); the cursor does not move.
+pub fn delete_at_cursor(q: str, cursor: u64) -> str {
+    if cursor >= q.len() {
+        return q.clone()
+    }
+    let next: u64 = char_end(q, cursor)
+    let out: str = q[0u64..cursor].clone()
+    out.push(q[next..q.len()])
+    out
+}
+
+/// Readline ctrl-w before `cursor`: drops whitespace, then the preceding word.
+pub fn delete_word_before_cursor(q: str, cursor: u64) -> (str, u64) {
+    let left_kept: str = drop_last_word(q[0u64..cursor].clone())
+    let next_cursor: u64 = left_kept.len()
+    left_kept.push(q[cursor..q.len()])
+    (left_kept, next_cursor)
 }

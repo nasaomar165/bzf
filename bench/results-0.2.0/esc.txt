@@ -1,0 +1,25 @@
+  old run0: idle=28.4 rc=130 | after_key=62.0 rc=130 | midstream=52.1 rc=130
+  new run0: idle=30.6 rc=130 | after_key=62.0 rc=130 | midstream=32.1 rc=130
+  fzf run0: idle=108.1 rc=130 | after_key=305.1 rc=130 | midstream=68.1 rc=130
+  old run1: idle=29.5 rc=130 | after_key=62.0 rc=130 | midstream=32.0 rc=130
+  new run1: idle=30.4 rc=130 | after_key=61.9 rc=130 | midstream=31.4 rc=130
+  fzf run1: idle=107.1 rc=130 | after_key=310.5 rc=130 | midstream=40.2 rc=130
+  old run2: idle=26.6 rc=130 | after_key=61.9 rc=130 | midstream=32.1 rc=130
+  new run2: idle=28.2 rc=130 | after_key=70.0 rc=130 | midstream=32.1 rc=130
+  fzf run2: idle=107.8 rc=130 | after_key=315.0 rc=130 | midstream=44.3 rc=130
+  old run3: idle=30.9 rc=130 | after_key=62.0 rc=130 | midstream=32.0 rc=130
+  new run3: idle=30.8 rc=130 | after_key=66.0 rc=130 | midstream=32.1 rc=130
+  fzf run3: idle=111.1 rc=130 | after_key=309.1 rc=130 | midstream=48.1 rc=130
+  old run4: idle=30.6 rc=130 | after_key=66.0 rc=130 | midstream=32.1 rc=130
+  new run4: idle=27.4 rc=130 | after_key=62.0 rc=130 | midstream=32.1 rc=130
+  fzf run4: idle=110.5 rc=130 | after_key=311.0 rc=130 | midstream=100.7 rc=130
+  old run5: idle=29.8 rc=130 | after_key=62.4 rc=130 | midstream=31.7 rc=130
+  new run5: idle=28.1 rc=130 | after_key=62.0 rc=130 | midstream=32.1 rc=130
+  fzf run5: idle=106.2 rc=130 | after_key=312.4 rc=130 | midstream=48.4 rc=130
+
+=== ESC -> process exit (ms) ===
+idle       old median=   29.8 min=   26.6 max=   30.9 n=5new median=   28.2 min=   27.4 max=   30.8 n=5fzf median=  107.8 min=  106.2 max=  111.1 n=5
+after_key  old median=   62.0 min=   61.9 max=   66.0 n=5new median=   62.0 min=   61.9 max=   70.0 n=5fzf median=  311.0 min=  309.1 max=  315.0 n=5
+midstream  old median=   32.0 min=   31.7 max=   32.1 n=5new median=   32.1 min=   31.4 max=   32.1 n=5fzf median=   48.1 min=   40.2 max=  100.7 n=5
+
+raw JSON: /tmp/res/esc.json

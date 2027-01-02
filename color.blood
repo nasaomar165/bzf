@@ -1,0 +1,259 @@
+namespace bzf
+
+/// A parsed color before it becomes a `terminal.Color`: default, a 16-color
+/// ANSI index, a 256-color palette index, or 24-bit RGB.
+@derive(Copy)
+pub enum ColorSpec {
+    Default
+    Ansi16 { idx: u8 }
+    Ansi256 { idx: u8 }
+    Rgb { r: u8, g: u8, b: u8 }
+}
+
+/// Logical fzf-compatible theme, independent of `terminal.Style` (which the
+/// UI derives from it): one foreground/background pair, the matched-text
+/// colors, and the accent colors of the prompt, pointer, marker, info line,
+/// border and header.
+@derive(Copy)
+pub struct Theme {
+    pub fg: ColorSpec = .Default
+    pub bg: ColorSpec = .Default
+    pub hl: ColorSpec = .Ansi16 { idx: 2u8 }
+    pub fg_cur: ColorSpec = .Ansi16 { idx: 0u8 }
+    pub bg_cur: ColorSpec = .Ansi16 { idx: 7u8 }
+    pub hl_cur: ColorSpec = .Ansi16 { idx: 0u8 }
+    pub info: ColorSpec = .Default
+    pub prompt: ColorSpec = .Ansi16 { idx: 4u8 }
+    pub query: ColorSpec = .Default
+    pub pointer: ColorSpec = .Ansi16 { idx: 1u8 }
+    pub marker: ColorSpec = .Ansi16 { idx: 2u8 }
+    pub border: ColorSpec = .Default
+    pub header: ColorSpec = .Ansi16 { idx: 6u8 }
+    pub hl_attr: terminal.Attr = terminal.ATTR_BOLD
+    pub hl_cur_attr: terminal.Attr = terminal.ATTR_BOLD
+    pub bw: bool = false
+}
+
+/// The built-in look (16 colors): green matches, blue prompt, red pointer,
+/// black-on-white current line.
+pub fn theme_default() -> Theme {
+    Theme {}
+}
+
+/// fzf's named presets. `dark` and `light` use their 256-color palettes,
+/// `16` is the default look, and `bw` disables every color.
+pub fn theme_preset(name: str) -> Option<Theme> {
+    match name {
+        "dark" => .Some(Theme {
+            fg: .Default,
+            bg: .Default,
+            hl: .Ansi256 { idx: 108u8 },
+            fg_cur: .Ansi256 { idx: 254u8 },
+            bg_cur: .Ansi256 { idx: 237u8 },
+            hl_cur: .Ansi256 { idx: 151u8 },
+            info: .Ansi256 { idx: 144u8 },
+            prompt: .Ansi256 { idx: 110u8 },
+            pointer: .Ansi256 { idx: 161u8 },
+            marker: .Ansi256 { idx: 168u8 },
+            border: .Ansi256 { idx: 240u8 },
+            header: .Ansi256 { idx: 109u8 },
+            ..Theme {}
+        })
+        "light" => .Some(Theme {
+            fg: .Default,
+            bg: .Default,
+            hl: .Ansi256 { idx: 25u8 },
+            fg_cur: .Ansi256 { idx: 237u8 },
+            bg_cur: .Ansi256 { idx: 251u8 },
+            hl_cur: .Ansi256 { idx: 31u8 },
+            info: .Ansi256 { idx: 101u8 },
+            prompt: .Ansi256 { idx: 25u8 },
+            pointer: .Ansi256 { idx: 161u8 },
+            marker: .Ansi256 { idx: 168u8 },
+            border: .Ansi256 { idx: 245u8 },
+            header: .Ansi256 { idx: 31u8 },
+            ..Theme {}
+        })
+        "16" => .Some(Theme {})
+        "bw" => .Some(Theme {
+            fg: .Default,
+            bg: .Default,
+            hl: .Default,
+            fg_cur: .Default,
+            bg_cur: .Default,
+            hl_cur: .Default,
+            info: .Default,
+            prompt: .Default,
+            query: .Default,
+            pointer: .Default,
+            marker: .Default,
+            border: .Default,
+            header: .Default,
+            bw: true,
+            ..Theme {}
+        })
+        _ => .None
+    }
+}
+
+/// Converts a `ColorSpec` to the terminal package's color (the adapter that
+/// keeps `Theme` free of `terminal` types): 16-color stays `Ansi`, 256-color
+/// becomes `Palette`, RGB passes through.
+pub fn to_terminal_color(c: ColorSpec) -> terminal.Color {
+    match c {
+        .Default => terminal.Color.Default
+        .Ansi16 { idx: i } => terminal.Color.Ansi { idx: i }
+        .Ansi256 { idx: i } => terminal.Color.Palette { idx: i }
+        .Rgb { r: r, g: g, b: b } => terminal.Color.Rgb { r: r, g: g, b: b }
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(10u8 + (b - 'a'))
+    } else if b >= 'A' && b <= 'F' {
+        .Some(10u8 + (b - 'A'))
+    } else {
+        .None
+    }
+}
+
+fn hex_byte(s: str, at: u64) -> Option<u8> {
+    let .Some(hi) = hex_nibble(s.byte(at)) else { return .None }
+    let .Some(lo) = hex_nibble(s.byte(at + 1u64)) else { return .None }
+    .Some((hi << 4u8) | lo)
+}
+
+/// Parses `-1`/`default`, a named 16-color, `0..255`, or `#RRGGBB`.
+pub fn parse_color_value(raw: str) -> Option<ColorSpec> {
+    let v: str = std.text.ascii_lower_str(raw.trim())
+    if v == "-1" || v == "default" {
+        return .Some(.Default)
+    }
+    match v {
+        "black" => return .Some(.Ansi16 { idx: 0u8 })
+        "red" => return .Some(.Ansi16 { idx: 1u8 })
+        "green" => return .Some(.Ansi16 { idx: 2u8 })
+        "yellow" => return .Some(.Ansi16 { idx: 3u8 })
+        "blue" => return .Some(.Ansi16 { idx: 4u8 })
+        "magenta" => return .Some(.Ansi16 { idx: 5u8 })
+        "cyan" => return .Some(.Ansi16 { idx: 6u8 })
+        "white" => return .Some(.Ansi16 { idx: 7u8 })
+        _ => ()
+    }
+    if v.len() == 7u64 && v.byte(0u64) == '#' {
+        let .Some(r) = hex_byte(v, 1u64) else { return .None }
+        let .Some(g) = hex_byte(v, 3u64) else { return .None }
+        let .Some(b) = hex_byte(v, 5u64) else { return .None }
+        return .Some(.Rgb { r: r, g: g, b: b })
+    }
+    let n: u64 = std.num.parse_u64(v) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if n <= 255u64 {
+        return .Some(.Ansi256 { idx: n.to_u8() })
+    }
+    .None
+}
+
+fn parse_attr_suffix(raw: str) -> Option<terminal.Attr> {
+    let v: str = std.text.ascii_lower_str(raw.trim())
+    match v {
+        "bold" => .Some(terminal.ATTR_BOLD)
+        "underline" => .Some(terminal.ATTR_UNDERLINE)
+        "none" => .Some(terminal.ATTR_NONE)
+        "regular" => .Some(terminal.ATTR_NONE)
+        _ => .None
+    }
+}
+
+/// Applies one `--color` spec string (e.g. `dark,hl:#ffaf00,bg+:237`) onto
+/// `theme`: a bare word selects a preset, `key:value` sets one slot, and the
+/// `hl`/`hl+` slots also take an optional `:bold`/`:underline`/`:none`
+/// attribute suffix after the color value.
+pub fn apply_color_spec(mut theme: Theme, spec: str) -> Result<(), str> {
+    let parts: Vec<str> = spec.split(",")
+    for raw_part in parts.view_of() {
+        let part: str = raw_part.trim()
+        if part.is_empty() {
+            continue
+        }
+        let colon: Option<u64> = try part.find(":")
+        match colon {
+            .None => {
+                match theme_preset(part) {
+                    .Some(p) => theme = p
+                    .None => return .Err("unknown color scheme: ${part}")
+                }
+            }
+            .Some(idx) => {
+                let key: str = part[0u64..idx].trim()
+                let rest: str = part[idx + 1u64..part.len()].trim()
+                // optional `:bold` / `:underline` / `:none` suffix after the color value
+                let val_parts: Vec<str> = rest.split(":")
+                let .Some(col) = parse_color_value(val_parts[0u64]) else {
+                    return .Err("invalid color value for ${key}: ${val_parts[0u64]}")
+                }
+                let suffix: terminal.Attr = if val_parts.len() > 1u64 {
+                    let .Some(a) = parse_attr_suffix(val_parts[1u64]) else {
+                        return .Err("invalid attribute for ${key}: ${val_parts[1u64]}")
+                    }
+                    a
+                } else {
+                    theme.hl_attr
+                }
+                match key {
+                    "fg" => theme.fg = col
+                    "bg" => theme.bg = col
+                    "hl" => {
+                        theme.hl = col
+                        if val_parts.len() > 1u64 {
+                            theme.hl_attr = suffix
+                        }
+                    }
+                    "fg+" => theme.fg_cur = col
+                    "bg+" => theme.bg_cur = col
+                    "hl+" => {
+                        theme.hl_cur = col
+                        if val_parts.len() > 1u64 {
+                            theme.hl_cur_attr = suffix
+                        }
+                    }
+                    "info" => theme.info = col
+                    "prompt" => theme.prompt = col
+                    "query" => theme.query = col
+                    "pointer" => theme.pointer = col
+                    "marker" => theme.marker = col
+                    "border" => theme.border = col
+                    "header" => theme.header = col
+                    _ => return .Err("unknown color key: ${key}")
+                }
+            }
+        }
+    }
+    .Ok(())
+}
+
+/// Resolves the effective theme: the default look, then every `--color`
+/// spec in order, then `NO_COLOR` (the caller passes whether a non-empty
+/// `NO_COLOR` is set; with no explicit `--color` it switches to the
+/// black-and-white preset, as the NO_COLOR convention asks).
+pub fn theme_from_cli(cli: Cli, no_color_env: bool) -> Theme {
+    let theme: Theme = theme_default()
+    for spec in cli.color.view_of() {
+        match apply_color_spec(mut theme, spec) {
+            .Ok(_) => ()
+            .Err(_) => ()
+        }
+    }
+    if cli.color.is_empty() && no_color_env {
+        match theme_preset("bw") {
+            .Some(bw) => return bw
+            .None => ()
+        }
+    }
+    theme
+}

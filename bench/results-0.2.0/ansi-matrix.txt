@@ -1,0 +1,4 @@
+=== summary (ms) ===
+tool first draw                       full load                        ESC -> exit (idle)               peak RSS (MiB)
+bzf  median=    3.8 min=    3.5 max=    5.9 n=5 median=   65.8 min=   64.6 max=   67.6 n=5 median=   29.8 min=   28.9 max=   31.3 n=5 median=   66.1 min=   66.1 max=   66.1 n=5
+fzf  median=   81.7 min=   67.9 max=   82.3 n=5 median=  422.1 min=  396.6 max=  464.1 n=5 median=  111.0 min=  110.0 max=  114.5 n=5 median=  209.4 min=  203.3 max=  218.3 n=5

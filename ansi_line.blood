@@ -1,0 +1,207 @@
+namespace bzf
+
+// ANSI escape handling for `--ansi`: the strip walk and the SGR style
+// state share one scanner — ansi.find_control (SIMD) jumps to the next
+// control and ansi.sequence_end bounds it — so the plain text stored for
+// matching and the colored raw walked at draw time stay byte-aligned by
+// construction (a sequence span never splits a UTF-8 scalar: spans end at
+// an ASCII final byte or at end of line).
+//
+// Sequence semantics (matching fzf's tokenizer): CSI and two-byte ESC
+// sequences are dropped, OSC/DCS bodies are dropped with their BEL/ST
+// terminator (so ls --hyperlink leaves the link text visible), an
+// unterminated sequence at end of line drops the rest of the line, and
+// UTF-8 C1 controls (0xC2 0x80..0x9F) are treated like their ESC forms.
+
+/// Whether `line` holds any ESC or C1 control (worth storing its raw).
+pub fn has_ansi(line: [u8]) -> bool {
+    ansi.find_control(line, 0u64, line.len) < line.len
+}
+
+/// Appends `line`'s visible bytes to `dst`, dropping every control sequence.
+pub fn strip_into(line: [u8], mut dst: std.bytes.Bytes) -> () {
+    let n: u64 = line.len
+    let at: u64 = 0u64
+    while at < n {
+        let next: u64 = ansi.find_control(line, at, n)
+        if next > at {
+            dst.push_bytes(line[at..next])
+        }
+        if next >= n {
+            return
+        }
+        at = ansi.sequence_end(line, next)
+    }
+}
+
+/// The visible bytes of `line` as a fresh vector (the override copy of a
+/// colored line whose raw bytes were not valid UTF-8 — rare path).
+pub fn strip_to_vec(line: [u8]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    strip_into(line, mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// One SGR style state while walking a colored line: the colors and
+/// attributes the input's escapes ask for, `None`/false meaning "not set"
+/// (so a reset falls back to the theme's base style, never to a hard default).
+@derive(Copy)
+pub struct AnsiStyle {
+    pub fg: Option<terminal.Color>
+    pub bg: Option<terminal.Color>
+    pub bold: bool
+    pub dim: bool
+    pub italic: bool
+    pub underline: bool
+    pub reverse: bool
+}
+
+/// The style state before any escape: nothing specified.
+pub fn ansi_style_new() -> AnsiStyle {
+    AnsiStyle { fg: .None, bg: .None, bold: false, dim: false, italic: false, underline: false, reverse: false }
+}
+
+/// The SGR parameter span `[lo, hi)` of the control sequence `[at, end)`
+/// when it is a CSI ending in `m` (`ESC [ .. m` or the C1 form `0xC2 0x9B .. m`),
+/// else `.None`.
+priv fn sgr_param_span(b: [u8], at: u64, end: u64) -> Option<(u64, u64)> {
+    if end < at + 3u64 || end > b.len() {
+        return .None
+    }
+    let is_csi: bool = (b[at] == 0x1Bu8 && b[at + 1u64] == 0x5Bu8) || (b[at] == 0xC2u8 && b[at + 1u64] == 0x9Bu8)
+    if !is_csi || b[end - 1u64] != 0x6Du8 {
+        return .None
+    }
+    .Some((at + 2u64, end - 1u64))
+}
+
+/// Parses SGR parameter text (`'31'`, `'38;5;196'`, `';1'`, empty = reset)
+/// into numbers: `;` and `:` separate, an empty field is `0`, digits
+/// accumulate, anything else is ignored. Capped so a hostile line cannot
+/// grow the buffer.
+fn sgr_params(params: [u8], mut out: Vec<u64>) -> () {
+    let n: u64 = params.len
+    let v: u64 = 0u64
+    let any: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = params[i]
+        if c == ';' || c == ':' {
+            out.push(if any { v } else { 0u64 })
+            v = 0u64
+            any = false
+        } else if c >= '0' && c <= '9' {
+            v = if v > 999999u64 { v } else { v * 10u64 + (c - '0').to_u64() }
+            any = true
+        }
+        i += 1u64
+        if out.len() >= 64u64 {
+            return
+        }
+    }
+    out.push(if any { v } else { 0u64 })
+}
+
+/// Applies one SGR parameter string (the bytes between `ESC [` and `m`) to
+/// the style state: reset, the text attributes with their off codes, 16/256/
+/// truecolor foreground and background, and the `39`/`49` defaults. Unknown
+/// parameters are ignored; a malformed `38`/`48` sets nothing.
+priv fn apply_sgr(st: AnsiStyle, params: [u8]) -> AnsiStyle {
+    let ps: Vec<u64> = []
+    sgr_params(params, mut ps)
+    let v: [u64] = ps.view_of()
+    let n: u64 = v.len
+    let out: AnsiStyle = st
+    let i: u64 = 0u64
+    while i < n {
+        let p: u64 = v[i]
+        if p == 0u64 {
+            out.fg = .None
+            out.bg = .None
+            out.bold = false
+            out.dim = false
+            out.italic = false
+            out.underline = false
+            out.reverse = false
+        } else if p == 1u64 {
+            out.bold = true
+        } else if p == 2u64 {
+            out.dim = true
+        } else if p == 3u64 {
+            out.italic = true
+        } else if p == 4u64 {
+            out.underline = true
+        } else if p == 7u64 {
+            out.reverse = true
+        } else if p == 22u64 {
+            out.bold = false
+            out.dim = false
+        } else if p == 23u64 {
+            out.italic = false
+        } else if p == 24u64 {
+            out.underline = false
+        } else if p == 27u64 {
+            out.reverse = false
+        } else if p >= 30u64 && p <= 37u64 {
+            out.fg = .Some(terminal.Color.Ansi { idx: (p - 30u64).to_u8() })
+        } else if p == 39u64 {
+            out.fg = .None
+        } else if p >= 40u64 && p <= 47u64 {
+            out.bg = .Some(terminal.Color.Ansi { idx: (p - 40u64).to_u8() })
+        } else if p == 49u64 {
+            out.bg = .None
+        } else if p >= 90u64 && p <= 97u64 {
+            out.fg = .Some(terminal.Color.Ansi { idx: (p - 90u64 + 8u64).to_u8() })
+        } else if p >= 100u64 && p <= 107u64 {
+            out.bg = .Some(terminal.Color.Ansi { idx: (p - 100u64 + 8u64).to_u8() })
+        } else if p == 38u64 || p == 48u64 {
+            // 38;5;n / 48;5;n and 38;2;r;g;b / 48;2;r;g;b, consuming their extras
+            let idx: u64 = i
+            let set: bool = false
+            if idx + 2u64 < n && v[idx + 1u64] == 5u64 && v[idx + 2u64] <= 255u64 {
+                let col: terminal.Color = terminal.Color.Palette { idx: v[idx + 2u64].to_u8() }
+                if p == 38u64 { out.fg = .Some(col) } else { out.bg = .Some(col) }
+                set = true
+                i += 2u64
+            } else if idx + 4u64 < n && v[idx + 1u64] == 2u64 && v[idx + 2u64] <= 255u64 && v[idx + 3u64] <= 255u64 && v[idx + 4u64] <= 255u64 {
+                let col: terminal.Color = terminal.Color.Rgb { r: v[idx + 2u64].to_u8(), g: v[idx + 3u64].to_u8(), b: v[idx + 4u64].to_u8() }
+                if p == 38u64 { out.fg = .Some(col) } else { out.bg = .Some(col) }
+                set = true
+                i += 4u64
+            }
+            if !set {
+                // malformed: consume the whole rest conservatively? No —
+                // just skip this 38/48; the following fields were never
+                // color sub-parameters in a well-formed sequence anyway.
+                ()
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// The style of one visible byte of a colored line: an input color overrides
+/// the theme's foreground, the current line's selection background (`bg+`)
+/// always wins so the bar stays whole (an SGR reset falls back to `base`,
+/// never to a hard default — that is what keeps the bar uncut after `ESC[0m`),
+/// and a highlighted byte takes `hot`'s foreground and attributes so the
+/// matched characters stay prominent over any input color.
+priv fn ansi_cell_style(st: AnsiStyle, base: terminal.Style, hot: terminal.Style, in_run: bool, is_cur: bool) -> terminal.Style {
+    let bg: terminal.Color = if is_cur {
+        base.bg
+    } else {
+        st.bg ?? base.bg
+    }
+    if in_run {
+        return terminal.Style { fg: hot.fg, bg: bg, attr: hot.attr }
+    }
+    let fg: terminal.Color = st.fg ?? base.fg
+    let bits: u16 = base.attr.bits
+        | (if st.bold { terminal.ATTR_BOLD.bits } else { 0u16 })
+        | (if st.dim { terminal.ATTR_DIM.bits } else { 0u16 })
+        | (if st.italic { terminal.ATTR_ITALIC.bits } else { 0u16 })
+        | (if st.underline { terminal.ATTR_UNDERLINE.bits } else { 0u16 })
+        | (if st.reverse { terminal.ATTR_REVERSE.bits } else { 0u16 })
+    terminal.Style { fg: fg, bg: bg, attr: terminal.Attr { bits: bits } }
+}

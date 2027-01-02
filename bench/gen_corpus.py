@@ -6,7 +6,9 @@
   words  -> 1,000,000 lines of three words from a 32-word vocabulary plus an id
              (built so that a typed query narrows the count on every key)
 
-Usage: gen_corpus.py paths|words OUT
+  ansi   -> 1,000,000 colored path lines (one SGR color and one reset per line)
+
+Usage: gen_corpus.py paths|words|ansi OUT
 """
 import sys
 
@@ -35,6 +37,9 @@ def main():
             for i in range(n):
                 a, b, c = next(r) % 32, next(r) % 32, next(r) % 32
                 f.write("%s %s %s %06d\n" % (WORDS[a], WORDS[b], WORDS[c], i))
+        elif kind == "ansi":
+            for i in range(n):
+                f.write("\x1b[3%dmsrc/mod%d\x1b[0m/file_%d.rs\n" % (i % 7 + 1, i % 97, i))
         else:
             sys.exit("unknown corpus kind: %s" % kind)
         sys.exit(0)
