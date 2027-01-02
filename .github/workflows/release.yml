@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   BLOOD_VERSION: "0.0.28"
@@ -24,7 +26,7 @@ jobs:
       - name: Resolve release tag
         run: |
           set -euo pipefail
-          ver=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*"([^"]+)".*/\1/p' package.blood)
+          ver=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*"([^"]+)".*/\1/p' package.blood | head -n 1)
           test -n "${ver}"
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
             echo "Tag ${GITHUB_REF_NAME} does not match version ${ver} in package.blood" >&2
@@ -80,10 +82,7 @@ jobs:
             exit 1
           fi
 
-      - name: Package and create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Package
         run: |
           set -euo pipefail
           ver="${TAG#v}"
@@ -92,6 +91,18 @@ jobs:
           cp bzf README.md LICENSE "dist/${pkg}/"
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           (cd dist && sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "${TAG}" --target "${GITHUB_SHA}" "dist/${pkg}.tar.gz" dist/SHA256SUMS.txt \
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" --target "${GITHUB_SHA}" dist/*.tar.gz dist/SHA256SUMS.txt \
             --title "bzf ${TAG}" \
             --generate-notes
