@@ -17,6 +17,10 @@ struct State {
     /// with sorting on; `no_sort` keeps input order everywhere.
     pub tac: bool = false
     pub no_sort: bool = false
+    /// The preview window: hidden by `ctrl-/` (or `alt-p`), scrolled by
+    /// shift/alt arrows and page keys (clamped at draw).
+    pub preview_hidden: bool = false
+    pub preview_scroll: u64 = 0u64
     /// The committed result list (step 1C): the identity count while the
     /// query is empty — no list at all — and the ranked gids once it is not.
     pub list: MatchList
@@ -262,8 +266,86 @@ const TICK_NS: u64 = 20000000u64
 const PUMP_BUDGET_NS: u64 = 8000000u64
 const STDIN_BUF: u64 = 262144u64
 
-pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool) -> Exit needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+/// The preview's current target: the gid under the cursor and its plain
+/// text as RAW BYTES (the stripped line under `--ansi`; a filename no
+/// decoder can carry reaches the command intact), or `.None` with no
+/// matches.
+priv fn preview_target(st: State, lines: Lines) -> Option<(u64, Vec<u8>)> {
+    let n: u64 = cur_len(st)
+    if n == 0u64 || st.pos >= n {
+        return .None
+    }
+    let gid: u64 = cur_gid(st, st.pos)
+    // one owned copy of the line's bytes: the tick outlives the borrow
+    // rules of the call that follows it
+    let b: [u8] = line_bytes(lines, gid)
+    let v: Vec<u8> = []
+    v.push_bytes(b)
+    .Some((gid, v))
+}
+
+/// The marked lines' plain texts in mark order, as raw bytes (for `{+}`).
+priv fn preview_marked_texts(st: State, lines: Lines) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for gid in st.mark_order.view_of() {
+        if st.marked.contains(gid) {
+            let b: [u8] = line_bytes(lines, gid)
+            let v: Vec<u8> = []
+            v.push_bytes(b)
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// The preview content area's (cols, rows) for this frame: `(0, 0)` when
+/// the preview is off, hidden, or too small to draw (the tick holds off).
+priv fn preview_inner_size(vp: Viewport, cli: Cli, pv: PreviewState, hidden: bool) -> (u16, u16) {
+    if !pv.on || hidden {
+        return (0u16, 0u16)
+    }
+    let g_rows: u64 = vp.rows.to_u64()
+    let g_cols: u64 = vp.cols.to_u64()
+    if g_rows < 3u64 {
+        return (0u16, 0u16)
+    }
+    let box_border: bool = (cli.border is .Rounded | .Sharp) && g_cols >= 2u64 && g_rows >= 3u64
+    let h_border: bool = cli.border is .Horizontal && g_cols >= 1u64 && g_rows >= 3u64
+    let x0: u64 = if box_border { 1u64 } else { 0u64 }
+    let y0: u64 = if box_border || h_border { 1u64 } else { 0u64 }
+    let w: u64 = if box_border { g_cols - 2u64 } else { g_cols }
+    let h: u64 = if box_border || h_border { g_rows - 2u64 } else { g_rows }
+    let split: PreviewLayout = split_preview_layout(x0.to_u16(), y0.to_u16(), w.to_u16(), h.to_u16(), pv.win.pos, pv.win.size)
+    if !split.show {
+        return (0u16, 0u16)
+    }
+    preview_inner(pv.win, split.preview)
+}
+
+pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool) -> Exit needs { SigGuard, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let matcher: fuzzy.Matcher = fuzzy.Matcher.new(cli.case_mode)
+
+    // the preview: state, its accumulating output, and the child slot. The
+    // slot is a mutex so the linear child can live across loop iterations;
+    // the defer kills whatever child is alive on EVERY exit path (a group
+    // kill, so the child's own pipelines die with it — no orphans, no
+    // zombies). Zero cost when --preview is absent: nothing ever spawns,
+    // ticks, or wakes — and no signal handler is installed, so signal
+    // behavior is exactly the previous build's.
+    let pv: PreviewState = preview_state_new(cli)
+    let pv_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pv_child: std.sync.Mutex<Option<std.sys.ReadPipeChild>> = std.sync.Mutex.new(.None)
+    defer {
+        match std.sync.Mutex.into_inner(move pv_child) {
+            .Some(ch) => {
+                SigGuard.block()
+                std.sys.ReadPipeChild.abort(move ch)
+                SigGuard.set_pgid(0i32)
+                SigGuard.unblock()
+            }
+            .None => ()
+        }
+    }
 
     let query: str = query0.clone()
     let ranked: Vec<Scored> = []
@@ -301,7 +383,7 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
     let inline: u16 = cli.height
     let hopts: terminal.HostOptions = terminal.HostOptions { mouse: false, kitty: false, probes: true, inline: inline }
     // fzf's model: candidates come from stdin, the UI runs on the controlling terminal.
-    let (host, tty_fd): (terminal.Host, Option<std.os.Fd>) = open_host(hopts)
+    let (host, tty_fd, kbd_fd): (terminal.Host, Option<std.os.Fd>, i32) = open_host(hopts)
     if !host.is_tty() {
         let _ : i32 = terminal.Host.close(move host)
         close_tty(move tty_fd)
@@ -316,6 +398,21 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         let _ : i32 = terminal.Host.close(move host)
         close_tty(move tty_fd)
         return Exit { picks: [], code: 2u8 }
+    }
+    // with --preview, the signal guard is armed — HERE, after the pre-UI
+    // phase: before the terminal opens there is no preview child to guard,
+    // so a signal keeps its default disposition and stops the tool at once
+    // (the pre-UI select-1 stream would otherwise swallow it for as long
+    // as stdin stays open). In the UI, SIGHUP/SIGTERM/SIGINT/SIGQUIT kill
+    // the child's whole process group from the async-signal-safe C handler
+    // (no orphan pipelines when the terminal closes), and the recorded
+    // signal number makes the loop exit through this function's normal
+    // cleanup with 128 + sig
+    if pv.on {
+        SigGuard.install(std.os.SIGHUP)
+        SigGuard.install(std.os.SIGINT)
+        SigGuard.install(std.os.SIGQUIT)
+        SigGuard.install(std.os.SIGTERM)
     }
     let screen: terminal.Screen = terminal.Screen.new(look, cols, rows)
     if inline > 0u16 {
@@ -343,6 +440,8 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         cursor: query.len(),
         tac: cli.tac,
         no_sort: cli.no_sort,
+        // --preview-window=hidden starts hidden; ctrl-/ shows it again
+        preview_hidden: cli.preview_window.hidden,
         query: query,
         list: list,
         rh: new_result_history(),
@@ -373,8 +472,19 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
 
     while st.running {
         rev += 1u64
+        // a signal recorded while ranking or pumping ends the session here,
+        // before any further drawing (the child group died the moment the
+        // handler ran; this only ends THIS process cleanly)
+        if pv.on {
+            let sgn: i32 = SigGuard.take()
+            if sgn != 0i32 {
+                st.code = (128i32 + sgn).to_u8()
+                st.running = false
+                break
+            }
+        }
         let t_draw0: u64 = if prof.on { std.perf.now_ns() } else { 0u64 }
-        let nbytes: u64 = draw_frame(mut screen, rev, vp, mut st, lines, cli, mut matcher, paint)
+        let nbytes: u64 = draw_frame(mut screen, rev, vp, mut st, lines, cli, mut matcher, paint, pv)
         let shown_ok: bool = host.show(mut screen, nbytes)
         if prof.on && prof.pend {
             prof.rows.push("draw ${std.perf.now_ns() - t_draw0} matches ${cur_len(st)}")
@@ -394,7 +504,16 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         let pumped_data: bool = false
         let just_eof: bool = false
         if !eof {
-            let budget_end: u64 = terminal.Host.now(host) + PUMP_BUDGET_NS
+            // one clock for the pump and stdin_pipe_read (std.perf), and a
+            // pending lone-ESC timer clamps the round: the ESC resolves the
+            // moment its own deadline passes, never a pump budget later
+            let pump_now: u64 = std.perf.now_ns()
+            let wd_pump: u64 = screen.wait_deadline(0u64)
+            let budget_end: u64 = if wd_pump != 0u64 && wd_pump < pump_now + PUMP_BUDGET_NS {
+                wd_pump
+            } else {
+                pump_now + PUMP_BUDGET_NS
+            }
             let pumping: bool = true
             while pumping {
                 let n: i64 = stdin_pipe_read(budget_end, mut inbuf.items.slice_mut(0u64, STDIN_BUF))
@@ -403,7 +522,9 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
                     let cnt: u64 = n.to_u64()
                     let d: [u8] = inbuf.view_of()
                     let _ : u64 = feed_chunk(mut lines, d[0u64..cnt])
-                    if terminal.Host.now(host) >= budget_end {
+                    // the round ends at the budget — or the instant a key
+                    // arrives, so keystrokes never wait out a pump budget
+                    if std.perf.now_ns() >= budget_end || pump_key_ready(kbd_fd) {
                         pumping = false
                     }
                 } else if n == 0 {
@@ -443,7 +564,7 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
         // unchanged query rank incrementally on this thread, as in phase 1.
         let ranked_now: bool = st.dirty || st.held.len() > 0u64
         if ranked_now {
-            rev = run_generation(mut st, mut rk, mut spare_ranked, mut spare_ids, mut host, mut screen, mut rdbuf, paint, mut vp, rev, inline, lines, cli, mut matcher, mut prof, mut history, cache)
+            rev = run_generation(mut st, mut rk, mut spare_ranked, mut spare_ids, mut host, mut screen, mut rdbuf, kbd_fd, paint, mut vp, rev, inline, lines, cli, mut matcher, mut prof, mut history, cache, pv)
             if st.running && st.held.len() > 0u64 {
                 // fresh results are committed: the held keys act on them, in
                 // order, until one of them ends the session
@@ -468,6 +589,35 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
             continue
         }
 
+        // the preview round: debounce the target, poll the running child,
+        // finish its output. `pv_active` bounds the keyboard wait below so
+        // preview data reaches the screen without a keypress — and an idle
+        // preview (nothing running, nothing due) adds no wake at all.
+        let pv_active: bool = if pv.on {
+            let pv_target: Option<(u64, Vec<u8>)> = preview_target(st, lines)
+            let pv_marks: Vec<Vec<u8>> = if pv.has_plus { preview_marked_texts(st, lines) } else { [] }
+            let pv_inner: (u16, u16) = preview_inner_size(vp, cli, pv, st.preview_hidden)
+            // the query crosses as bytes; a local copy keeps the view clear
+            // of `mut st`, which the same call may change
+            let pv_query: str = st.query.clone()
+            let pv_query_b: [u8] = pv_query
+            preview_tick(mut pv, mut pv_buf, pv_child, pv_target, pv_query_b, pv_marks, pv_inner, mut st)
+        } else {
+            false
+        }
+
+        // the signal guard (armed only with --preview): a recorded signal
+        // ends the session through the normal cleanup path — terminal
+        // restore, child group kill — with 128 + sig
+        if pv.on {
+            let sgn: i32 = SigGuard.take()
+            if sgn != 0i32 {
+                st.code = (128i32 + sgn).to_u8()
+                st.running = false
+                break
+            }
+        }
+
         // keyboard: the one blocking wait. At EOF it blocks with no tick;
         // while more stdin is pending it only polls (bursts are short); else
         // it waits one tick, fused with a pending-ESC wake.
@@ -481,9 +631,34 @@ pub fn run_interactive(mut lines: Lines, query0: str, cli: Cli, stdin_done: bool
             let wd: u64 = screen.wait_deadline(0u64)
             if wd == 0u64 || wd > tick { tick } else { wd }
         }
+        let deadline: u64 = if pv_active {
+            let cap: u64 = now + PREVIEW_POLL_NS
+            if deadline == 0u64 || deadline > cap { cap } else { deadline }
+        } else {
+            deadline
+        }
+        // with the guard armed, no wait may be unbounded: a signal has to be
+        // seen within a tick even while the preview is idle at EOF (the
+        // handler already killed the child group; this only ends THIS
+        // process cleanly). Without --preview, nothing changes.
+        let deadline: u64 = if pv.on && (deadline == 0u64 || deadline > now + TICK_NS) {
+            now + TICK_NS
+        } else {
+            deadline
+        }
         let nread: i64 = terminal.Host.read(mut host, deadline, mut rdbuf.items.slice_mut(0u64, 4096u64))
         if nread < 0 {
             break
+        }
+        // a signal may have broken this very read: checked again below the
+        // drain, and once more at the top of the next round
+        if pv.on {
+            let sgn: i32 = SigGuard.take()
+            if sgn != 0i32 {
+                st.code = (128i32 + sgn).to_u8()
+                st.running = false
+                break
+            }
         }
         let ev: terminal.Event = if nread > 0 {
             let n: u64 = nread.to_u64()
@@ -583,7 +758,7 @@ const RANK_POLL_NS: u64 = 500000u64
 const RANK_LIMIT_NS: u64 = 10000000000u64
 
 /// Paints one frame (prompt, list, counter) and returns the bytes to show.
-fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State, lines: Lines, cli: Cli, mut m: fuzzy.Matcher, paint: Paint) -> u64 {
+fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State, lines: Lines, cli: Cli, mut m: fuzzy.Matcher, paint: Paint, pv: PreviewState) -> u64 {
     let cols: u16 = vp.cols
     let rows: u16 = vp.rows
     let g_rows: u64 = rows.to_u64()
@@ -598,13 +773,27 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
     let h: u64 = if box_border || h_border { g_rows - 2u64 } else { g_rows }
     let rev_layout: bool = cli.layout is .Reverse
 
+    // the preview split: the list area shrinks to its share when a preview
+    // window shows (too-small sides hide it for this frame, list stays whole)
+    let pv_show: bool = pv.on && !st.preview_hidden
+    let split: PreviewLayout = if pv_show {
+        split_preview_layout(x0.to_u16(), y0.to_u16(), w.to_u16(), h.to_u16(), pv.win.pos, pv.win.size)
+    } else {
+        PreviewLayout { list: ui.tokens.Area { x: x0.to_u16(), y: y0.to_u16(), w: w.to_u16(), h: h.to_u16() }, preview: ui.tokens.Area { x: 0u16, y: 0u16, w: 0u16, h: 0u16 }, show: false }
+    }
+    let pv_visible: bool = pv_show && split.show
+    let lx: u64 = if pv_visible { split.list.x.to_u64() } else { x0 }
+    let ly: u64 = if pv_visible { split.list.y.to_u64() } else { y0 }
+    let lw: u64 = if pv_visible { split.list.w.to_u64() } else { w }
+    let lh: u64 = if pv_visible { split.list.h.to_u64() } else { h }
+
     // row budget: the prompt always, the counter with three or more rows,
     // and the header line when one is set — a row of its own under the
     // prompt in reverse, appended after the counter in default
     let has_header: bool = cli.header is .Some(hd0) && !hd0.is_empty()
     let hdr: u64 = if has_header && rev_layout { 1u64 } else { 0u64 }
-    let info: u64 = if h >= 3u64 { 1u64 } else { 0u64 }
-    st.list_rows = if h >= 1u64 + hdr + info { h - 1u64 - hdr - info } else { 0u64 }
+    let info: u64 = if lh >= 3u64 { 1u64 } else { 0u64 }
+    st.list_rows = if lh >= 1u64 + hdr + info { lh - 1u64 - hdr - info } else { 0u64 }
     constrain(mut st)
 
     // clear the work area, then paint border / prompt / header / list / info
@@ -612,13 +801,13 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
     if box_border {
         draw_box_border(mut screen.grid, cli.border, x0, y0, w, h, paint.border)
     } else if h_border {
-        draw_h_border(mut screen.grid, g_cols, y0, h, paint.border)
+        draw_h_border(mut screen.grid, 0u64, g_cols, y0, h, paint.border)
     }
 
     // the prompt row: top in reverse layout, bottom in default layout
-    let prompt_row: u64 = if rev_layout { y0 } else { y0 + h - 1u64 }
-    let q_limit: u64 = x0 + w
-    let after_prompt: u64 = terminal.put_str(mut screen.grid, x0, prompt_row, cli.prompt, paint.prompt)
+    let prompt_row: u64 = if rev_layout { ly } else { ly + lh - 1u64 }
+    let q_limit: u64 = lx + lw
+    let after_prompt: u64 = terminal.put_str(mut screen.grid, lx, prompt_row, cli.prompt, paint.prompt)
     // the edit cursor: text before it in the query style, the scalar under
     // it in the cursor style, the rest after; past the end, a blank cell
     let cur: u64 = if st.cursor <= st.query.len() && st.query.is_char_boundary(st.cursor) { st.cursor } else { st.query.len() }
@@ -640,9 +829,9 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
 
     // the header line below the prompt (reverse layout only; default appends
     // it to the counter row below)
-    if has_header && rev_layout && h >= 2u64 {
+    if has_header && rev_layout && lh >= 2u64 {
         if cli.header is .Some(hd) {
-            terminal.put_str_clipped(mut screen.grid, x0, y0 + 1u64, w, hd, paint.header)
+            terminal.put_str_clipped(mut screen.grid, lx, ly + 1u64, lw, hd, paint.header)
         }
     }
 
@@ -652,9 +841,9 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
     let total: u64 = lines_count(lines)
     let shown: u64 = cur_len(st)
     let ptr_w: u64 = std.num.max<u64>(std.num.max<u64>(ui.tokens.str_width_with(cli.pointer, screen.grid.width_method), ui.tokens.str_width_with(cli.marker, screen.grid.width_method)), 2u64)
-    let text_col: u64 = x0 + ptr_w
+    let text_col: u64 = lx + ptr_w
     let text_cols: u64 = if q_limit > text_col { q_limit - text_col } else { 0u64 }
-    let list_top: u64 = if rev_layout { y0 + 1u64 + hdr } else { y0 + h - 2u64 - info }
+    let list_top: u64 = if rev_layout { ly + 1u64 + hdr } else { ly + lh - 2u64 - info }
     for r in 0..st.list_rows {
         let idx: u64 = st.top + r
         if idx >= shown {
@@ -670,12 +859,12 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
         if is_cur {
             // the selection bar spans the whole row (fzf-style), not just
             // the text: blank cells in the current style first, text over
-            terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: x0.to_u16(), y: row_y.to_u16(), w: w.to_u16(), h: 1u16 }, std.text.Char(' '), paint.cur)
-            terminal.put_str(mut screen.grid, x0, row_y, cli.pointer, ptr_style)
+            terminal.fill_rect(mut screen.grid, ui.tokens.Area { x: lx.to_u16(), y: row_y.to_u16(), w: lw.to_u16(), h: 1u16 }, std.text.Char(' '), paint.cur)
+            terminal.put_str(mut screen.grid, lx, row_y, cli.pointer, ptr_style)
         } else if is_mark {
-            terminal.put_str(mut screen.grid, x0, row_y, cli.marker, ptr_style)
+            terminal.put_str(mut screen.grid, lx, row_y, cli.marker, ptr_style)
         } else {
-            terminal.put_str(mut screen.grid, x0, row_y, "  ", ptr_style)
+            terminal.put_str(mut screen.grid, lx, row_y, "  ", ptr_style)
         }
         if text_cols > 0u64 {
             if li >> 12 < lines.chunks.len() {
@@ -700,20 +889,165 @@ fn draw_frame(mut screen: terminal.Screen, rev: u64, vp: Viewport, mut st: State
     // the counter row: last in reverse, above the prompt in default (the
     // header follows the counter in default)
     if info == 1u64 {
-        let info_row: u64 = if rev_layout { y0 + h - 1u64 } else { y0 + h - 2u64 }
+        let info_row: u64 = if rev_layout { ly + lh - 1u64 } else { ly + lh - 2u64 }
         let counter: str = if cli.multi && st.marked.len() > 0u64 {
             "  ${shown}/${total} (${st.marked.len()})"
         } else {
             "  ${shown}/${total}"
         }
-        let after: u64 = terminal.put_str(mut screen.grid, x0, info_row, counter, paint.dim)
+        let after: u64 = terminal.put_str(mut screen.grid, lx, info_row, counter, paint.dim)
         if has_header && !rev_layout {
             if cli.header is .Some(hd) && after + 1u64 < q_limit {
                 terminal.put_str_clipped(mut screen.grid, after + 1u64, info_row, q_limit - after - 1u64, hd, paint.header)
             }
         }
     }
+
+    // the preview window over its share of the work area
+    if pv_visible {
+        draw_preview_window(mut screen, split.preview, pv, st.preview_scroll, paint)
+    }
     screen.present(rev)
+}
+
+/// Draws the preview window: its frame, its lines (ANSI colors kept, tabs
+/// already spaces), and a `from/total` scroll indicator at the top right.
+priv fn draw_preview_window(mut screen: terminal.Screen, area: ui.tokens.Area, pv: PreviewState, scroll: u64, paint: Paint) -> () {
+    let x: u64 = area.x.to_u64()
+    let y: u64 = area.y.to_u64()
+    let w: u64 = area.w.to_u64()
+    let h: u64 = area.h.to_u64()
+    if w == 0u64 || h == 0u64 {
+        return
+    }
+    // a full box costs a column on each side; a horizontal-only border has
+    // no left or right sides, so the content keeps the full width
+    // (the same geometry [[preview_inner]] reports for the spawn's
+    // FZF_PREVIEW_COLUMNS/LINES)
+    let boxed: bool = pv.win.border is .Rounded | .Sharp && w >= 2u64 && h >= 2u64
+    let hbar: bool = pv.win.border is .Horizontal && h >= 2u64
+    if boxed {
+        draw_box_border(mut screen.grid, pv.win.border, x + 1u64, y + 1u64, w - 2u64, h - 2u64, paint.border)
+    } else if hbar {
+        draw_h_border(mut screen.grid, x, w, y + 1u64, h - 2u64, paint.border)
+    }
+    let ix: u64 = if boxed { x + 1u64 } else { x }
+    let iy: u64 = if boxed || hbar { y + 1u64 } else { y }
+    let iw: u64 = if boxed { w - 2u64 } else { w }
+    let ih: u64 = if boxed || hbar { h - 2u64 } else { h }
+    // the scroll indicator sits on the top edge (over the border, fzf-style)
+    let total: u64 = pv.lines.len()
+    if total > 0u64 {
+        let from: u64 = if scroll < total { scroll } else { total - 1u64 }
+        let ind: str = "${from + 1u64}/${total}"
+        let ind_w: u64 = ui.tokens.str_width_with(ind, screen.grid.width_method)
+        if w > ind_w + 1u64 {
+            let _ : u64 = terminal.put_str_clipped(mut screen.grid, x + w - ind_w - 1u64, y, ind_w + 1u64, ind, paint.dim)
+        }
+        if iw > 0u64 && ih > 0u64 && pv.content_ready {
+            let use_ansi: bool = !paint.bw
+            let row: u64 = iy
+            let li: u64 = from
+            while row < iy + ih && li < total {
+                let line: str = pv.lines[li]
+                row = draw_preview_line(mut screen.grid, ix, iy, iw, ih, row, line, paint, use_ansi, pv.win.wrap)
+                li += 1u64
+            }
+        }
+    }
+}
+
+/// Draws one preview line starting at `row`, wrapping onto further rows when
+/// `wrap` (the SGR state carries across the wrap, as a terminal would) and
+/// clipping at the right edge otherwise. Returns the row the next line
+/// starts on.
+priv fn draw_preview_line(mut g: terminal.Grid, ix: u64, iy: u64, iw: u64, ih: u64, row: u64, line: str, paint: Paint, use_ansi: bool, wrap: bool) -> u64 {
+    let b: [u8] = line
+    let n: u64 = line.len()
+    let bottom: u64 = iy + ih
+    let col: u64 = ix
+    let r: u64 = row
+    let st: AnsiStyle = ansi_style_new()
+    let style: terminal.Style = paint.norm
+    let i: u64 = 0u64
+    while i < n {
+        let next: u64 = if use_ansi { ansi.find_control(b, i, n) } else { n }
+        let seg_end: u64 = if next < n { next } else { n }
+        if seg_end > i {
+            if !wrap {
+                // clipped: the whole visible segment in ONE call — bytes and
+                // columns are different things (an Arabic letter is 2 bytes
+                // but 1 column, ─ is 3 bytes, a CJK char 2 columns), and
+                // put_str_range stops before any cluster whose right edge
+                // would pass the window's edge, so a multi-byte char is
+                // never cut mid-sequence and never wraps early
+                if col < ix + iw {
+                    col = terminal.put_str_range(mut g, col, r, ix + iw - col, line, i, seg_end, style)
+                }
+                if col >= ix + iw {
+                    // the window is full: the rest of the line is clipped
+                    return r + 1u64
+                }
+            } else {
+                // wrap on char boundaries only: each char's DISPLAY width
+                // decides, contiguous chunks are drawn in one call (always
+                // boundary-aligned), and the SGR state carries across rows
+                let k: u64 = i
+                let chunk_from: u64 = i
+                let chunk_col: u64 = col
+                while k < seg_end {
+                    let next_k: u64 = char_end(line, k)
+                    let cw: u64 = ui.tokens.str_width_with(line[k..next_k], g.width_method)
+                    if col + cw <= ix + iw {
+                        // fits on this row: the pen advances by the width
+                        col += cw
+                        k = next_k
+                        continue
+                    }
+                    if col > ix {
+                        // flush the accumulated chunk where it started, then
+                        // wrap (the chunk's width is exactly col - chunk_col)
+                        if k > chunk_from {
+                            let _ : u64 = terminal.put_str_range(mut g, chunk_col, r, col - chunk_col, line, chunk_from, k, style)
+                        }
+                        r += 1u64
+                        if r >= bottom {
+                            return r
+                        }
+                        col = ix
+                        chunk_from = k
+                        chunk_col = ix
+                        continue
+                    }
+                    // col == ix and the char alone is wider than the whole
+                    // window (a double-width char in one column): drawing it
+                    // can never fit — skip it so the walk always advances
+                    k = next_k
+                    chunk_from = next_k
+                    chunk_col = ix
+                }
+                if k > chunk_from {
+                    let _ : u64 = terminal.put_str_range(mut g, chunk_col, r, col - chunk_col, line, chunk_from, k, style)
+                }
+            }
+            i = seg_end
+        }
+        if i >= n {
+            break
+        }
+        let end: u64 = ansi.sequence_end(b, i)
+        if use_ansi {
+            match sgr_param_span(b, i, end) {
+                .Some((lo, hi)) => {
+                    st = apply_sgr(st, b[lo..hi])
+                    style = ansi_cell_style(st, paint.norm, paint.norm, false, false)
+                }
+                .None => ()
+            }
+        }
+        i = end
+    }
+    r + 1u64
 }
 
 /// A full box frame around the work area `(x0, y0, w, h)`: rounded or sharp
@@ -748,13 +1082,15 @@ fn draw_box_border(mut g: terminal.Grid, style: BorderStyle, x0: u64, y0: u64, w
     }
 }
 
-/// Just a horizontal line over and under the work area.
-fn draw_h_border(mut g: terminal.Grid, cols: u64, y0: u64, h: u64, st: terminal.Style) {
+/// Just a horizontal line over and under the work area `(x0, y0, w, h)` —
+/// drawn from `x0` to `x0 + w` only, never from column 0 (a preview's
+/// horizontal border must not paint over the list beside it).
+fn draw_h_border(mut g: terminal.Grid, x0: u64, cols: u64, y0: u64, h: u64, st: terminal.Style) {
     let bar: str = "─"
     let top: u64 = y0 - 1u64
     let bot: u64 = y0 + h
-    let c: u64 = 0u64
-    while c < cols {
+    let c: u64 = x0
+    while c < x0 + cols {
         terminal.put_str(mut g, c, top, bar, st)
         terminal.put_str(mut g, c, bot, bar, st)
         c += 1u64
@@ -806,7 +1142,7 @@ fn dispatch_key_async(mut st: State, kc: u32, km: u8, cli: Cli) -> bool {
 /// ENTER or TAB still exits at once instead of accepting the result.
 /// Cancelling leaves the scope, which joins the workers after at most one
 /// chunk. Returns the frame revision.
-fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, mut spare_ids: Vec<u32>, mut host: terminal.Host, mut screen: terminal.Screen, mut rdbuf: Vec<u8>, paint: Paint, mut vp: Viewport, rev: u64, inline: u16, lines: Lines, cli: Cli, mut matcher: fuzzy.Matcher, mut prof: Profile, mut history: Vec<(str, u64)>, cache: std.sync.Mutex<SurvivorCache>) -> u64 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, mut spare_ids: Vec<u32>, mut host: terminal.Host, mut screen: terminal.Screen, mut rdbuf: Vec<u8>, kbd_fd: i32, paint: Paint, mut vp: Viewport, rev: u64, inline: u16, lines: Lines, cli: Cli, mut matcher: fuzzy.Matcher, mut prof: Profile, mut history: Vec<(str, u64)>, cache: std.sync.Mutex<SurvivorCache>, pv: PreviewState) -> u64 needs { SigGuard, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let n: u64 = lines_count(lines)
     let q: str = st.query.clone()
     // the committed query whose cached survivors are the fewest that still
@@ -839,11 +1175,6 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
     }
     let chunks: u64 = chunk_count(n, CHUNK_LINES)
     let width: u64 = std.tasks.Tasks.width()
-    if width <= 1u64 || chunks <= 1u64 {
-        // no pool to overlap with: rank on this thread, exactly as before
-        let _ : bool = refresh_pending(mut st, mut rk, mut matcher, lines, exact)
-        return rev
-    }
     let t0: u64 = std.perf.now_ns()
     let rank_ns: u64 = 0u64
     let merge_ns: u64 = 0u64
@@ -853,6 +1184,238 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
     let cache_detail: str = ""
     let committed: bool = false
     let timed_out: bool = false
+    if width <= 1u64 || chunks <= 1u64 {
+        // Cooperative chunked ranking (v0.3.0): with no pool to overlap
+        // with (one task slot, or a single chunk), the generation runs
+        // chunk by chunk on this thread and yields to the keyboard between
+        // chunks — ENTER/TAB are held, an abort or a newer edit cancels the
+        // whole generation (nothing commits, nothing is cached), and a
+        // pending lone ESC resolves before any held key executes: exactly
+        // the multi-core loop's rules, on one thread. The survivor cache
+        // serves narrow queries here too — a large win on one core.
+        cache_sync(cache, n / CHUNK_LINES, CHUNK_LINES)
+        let cap: u64 = cache_cap(CHUNK_LINES)
+        let full_chunks: u64 = n / CHUNK_LINES
+        // one read lock, before the first chunk: the base survivors of
+        // every full chunk (the workers' snapshot, taken here instead)
+        let serving: Vec<Option<Vec<u32>>> = if !base.is_empty() && full_chunks > 0u64 {
+            cache.with { mut c: SurvivorCache =>
+                let out: Vec<Option<Vec<u32>>> = Vec.filled<Option<Vec<u32>>>(full_chunks, .None)
+                let ci: u64 = 0u64
+                while ci < full_chunks {
+                    match cache_take_locked(mut c, ci, base) {
+                        .Some(s) => out[ci] = .Some(s)
+                        .None => ()
+                    }
+                    ci += 1u64
+                }
+                out
+            }
+        } else {
+            Vec.filled<Option<Vec<u32>>>(full_chunks, .None)
+        }
+        let runs: Vec<ChunkRun> = []
+        let cancelled: bool = false
+        let ci: u64 = 0u64
+        while ci < chunks && !cancelled {
+            let from: u64 = ci * CHUNK_LINES
+            let count: u64 = if from + CHUNK_LINES > n { n - from } else { CHUNK_LINES }
+            let full: bool = from + CHUNK_LINES <= n
+            let m: fuzzy.Matcher = fuzzy.Matcher.new(case_mode)
+            let run: Vec<fuzzy.Ranked> = if full && ci < full_chunks && serving[ci] is .Some(survivors) {
+                rank_survivors(mut m, q, lines, from, survivors.view_of(), exact, cli.no_sort, cli.tac)
+            } else {
+                rank_chunk_opt(mut m, q, lines, from, count, exact, cli.no_sort, cli.tac)
+            }
+            let groups: Vec<Group> = if cli.no_sort { [] } else { groups_of(run.view_of(), from, lines) }
+            runs.push(ChunkRun { run: run, groups: groups })
+            ci += 1u64
+            // yield to the keyboard every few chunks (and at the end): a
+            // key that is already waiting never waits out a chunk batch
+            if ci % 4u64 == 0u64 || ci == chunks {
+                let wd: u64 = screen.wait_deadline(0u64)
+                if pump_key_ready(kbd_fd) || wd != 0u64 {
+                    let nowc: u64 = terminal.Host.now(host)
+                    let poll_at: u64 = nowc + RANK_POLL_NS
+                    let dl: u64 = if wd == 0u64 || wd > poll_at { poll_at } else { wd }
+                    let nread: i64 = terminal.Host.read(mut host, dl, mut rdbuf.items.slice_mut(0u64, 4096u64))
+                    if nread < 0 {
+                        cancelled = true
+                    } else {
+                        let first: terminal.Event = if nread > 0 {
+                            let cnt: u64 = nread.to_u64()
+                            let inp: Vec<u8> = rdbuf.slice(0u64, cnt)
+                            screen.keys_from_host(host)
+                            screen.read_event(inp.view_of())
+                        } else {
+                            screen.read_event([])
+                        }
+                        let ev: terminal.Event = first
+                        let draining: bool = true
+                        while draining {
+                            if ev is .None {
+                                draining = false
+                            } else {
+                                match ev {
+                                    .Resize { cols: c, rows: r, .. } => {
+                                        if !apply_resize(mut screen, mut vp, inline, c, r) {
+                                            st.running = false
+                                            st.code = 2u8
+                                        }
+                                    }
+                                    .Key { code: kc, mods: km, kind: kk, .. } => {
+                                        if kk == terminal.KEY_PRESS || kk == terminal.KEY_REPEAT {
+                                            if !dispatch_key_async(mut st, kc, km, cli) {
+                                                draining = false
+                                            }
+                                        }
+                                    }
+                                    _ => ()
+                                }
+                                if st.running && draining {
+                                    ev = screen.read_event([])
+                                } else {
+                                    draining = false
+                                }
+                            }
+                        }
+                        // echo the newer query at once; the generation is
+                        // superseded
+                        if st.query != q {
+                            if st.running {
+                                my_rev += 1u64
+                                let nbytes: u64 = draw_frame(mut screen, my_rev, vp, mut st, lines, cli, mut matcher, paint, pv)
+                                let _ : bool = host.show(mut screen, nbytes)
+                            }
+                            cancelled = true
+                        }
+                        if !st.running {
+                            cancelled = true
+                        }
+                    }
+                }
+                // the signal guard: the handler killed the preview child's
+                // group at once; end the generation so the loop exits
+                // cleanly with 128 + sig
+                if pv.on && !cancelled {
+                    let sgn: i32 = SigGuard.take()
+                    if sgn != 0i32 {
+                        st.code = (128i32 + sgn).to_u8()
+                        st.running = false
+                        cancelled = true
+                    }
+                }
+            }
+        }
+        if !cancelled {
+            // a held ENTER/TAB gives a pending escape sequence the time to
+            // resolve first: a lone ESC is only known to be ESC (an abort,
+            // which outranks the held key) once its timer fires. A recorded
+            // signal outranks both: cancel, never commit, never print
+            if pv.on {
+                let sgn: i32 = SigGuard.take()
+                if sgn != 0i32 {
+                    st.code = (128i32 + sgn).to_u8()
+                    st.running = false
+                    cancelled = true
+                }
+            }
+            while st.running && !cancelled && st.held.len() > 0u64 && screen.wait_deadline(0u64) != 0u64 {
+                let wd: u64 = screen.wait_deadline(0u64)
+                let nread: i64 = terminal.Host.read(mut host, wd, mut rdbuf.items.slice_mut(0u64, 4096u64))
+                if nread < 0 {
+                    cancelled = true
+                    break
+                }
+                let first: terminal.Event = if nread > 0 {
+                    let cnt: u64 = nread.to_u64()
+                    let inp: Vec<u8> = rdbuf.slice(0u64, cnt)
+                    screen.keys_from_host(host)
+                    screen.read_event(inp.view_of())
+                } else {
+                    screen.read_event([])
+                }
+                let ev: terminal.Event = first
+                let draining: bool = true
+                while draining {
+                    if ev is .None {
+                        draining = false
+                    } else {
+                        match ev {
+                            .Resize { cols: c, rows: r, .. } => {
+                                if !apply_resize(mut screen, mut vp, inline, c, r) {
+                                    st.running = false
+                                    st.code = 2u8
+                                }
+                            }
+                            .Key { code: kc, mods: km, kind: kk, .. } => {
+                                if kk == terminal.KEY_PRESS || kk == terminal.KEY_REPEAT {
+                                    if !dispatch_key_async(mut st, kc, km, cli) {
+                                        draining = false
+                                    }
+                                }
+                            }
+                            _ => ()
+                        }
+                        if st.running && draining {
+                            ev = screen.read_event([])
+                        } else {
+                            draining = false
+                        }
+                    }
+                }
+                if pv.on {
+                    let sgn: i32 = SigGuard.take()
+                    if sgn != 0i32 {
+                        st.code = (128i32 + sgn).to_u8()
+                        st.running = false
+                        cancelled = true
+                        break
+                    }
+                }
+                if st.query != q {
+                    if st.running {
+                        my_rev += 1u64
+                        let nbytes: u64 = draw_frame(mut screen, my_rev, vp, mut st, lines, cli, mut matcher, paint, pv)
+                        let _ : bool = host.show(mut screen, nbytes)
+                    }
+                    cancelled = true
+                }
+                if !st.running {
+                    cancelled = true
+                }
+            }
+        }
+        if cancelled || !st.running {
+            // nothing commits, nothing is cached; and this query's held
+            // keys die with the generation — they must not fire on the next
+            // commit, which belongs to a different query
+            st.held = []
+            if prof.on {
+                prof.rows.push("gen coop cancelled q='${q}' query_now='${st.query}' running=${st.running}")
+                prof.pend = true
+            }
+            return my_rev
+        }
+        // one write lock: the whole generation's stores flush together
+        let served_end: u64 = cache.with { mut c: SurvivorCache =>
+            let k: u64 = 0u64
+            while k < runs.len() {
+                let from: u64 = k * CHUNK_LINES
+                if from + CHUNK_LINES <= n && runs[k].run.len() <= cap {
+                    cache_store_locked(mut c, k, q, runs[k].run.view_of(), cap, CHUNK_LINES)
+                }
+                k += 1u64
+            }
+            c.served
+        }
+        let mt: MergeTimes = merge_into_opt(move runs, lines, CHUNK_LINES, mut spare_ranked, mut spare_ids, cli.no_sort, cli.tac)
+        if prof.on {
+            prof.rows.push("gen coop ${std.perf.now_ns() - t0} merge [fill ${mt.fill_ns} groups ${mt.groups_ns} sort ${mt.sort_ns} place ${mt.place_ns} scatter ${mt.scatter_ns} ids ${mt.ids_ns}] base '${base}' served ${served_end - served0} of ${chunks} chunks, ${cache_bytes(cache)} bytes")
+            prof.pend = true
+        }
+        committed = true
+    } else {
     scope {
         let t = fork {
             let ts: u64 = std.perf.now_ns()
@@ -865,6 +1428,17 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
         let done: bool = false
         while st.running && !done {
             if std.tasks.Task.is_finished(t) {
+                // a recorded signal outranks a held ENTER/TAB: cancel the
+                // generation (never commit, never print the pick) — the
+                // cooperative path checks the guard inside its chunk walk
+                if pv.on {
+                    let sgn: i32 = SigGuard.take()
+                    if sgn != 0i32 {
+                        st.code = (128i32 + sgn).to_u8()
+                        st.running = false
+                        break
+                    }
+                }
                 // A held ENTER/TAB gives a pending escape sequence the time to
                 // resolve first: a lone ESC is only known to be ESC (an abort,
                 // which outranks the held key) once its timer fires.
@@ -926,7 +1500,7 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
                 if st.query != q {
                     if st.running {
                         my_rev += 1u64
-                        let nbytes: u64 = draw_frame(mut screen, my_rev, vp, mut st, lines, cli, mut matcher, paint)
+                        let nbytes: u64 = draw_frame(mut screen, my_rev, vp, mut st, lines, cli, mut matcher, paint, pv)
                         let _ : bool = host.show(mut screen, nbytes)
                     }
                     break
@@ -959,6 +1533,13 @@ fn run_generation(mut st: State, mut rk: Ranker, mut spare_ranked: Vec<Scored>, 
         } else {
             std.tasks.Task.cancel(move t)
         }
+    }
+    }
+    // a superseded pool generation leaves nothing committed: its held keys
+    // belong to a query that no longer exists and must not fire on the next
+    // commit (the same rule the cooperative path applies)
+    if !committed && st.running && st.query != q {
+        st.held = []
     }
     if prof.on && !committed {
         prof.rows.push("gen cancelled q='${q}' query_now='${st.query}' running=${st.running} timed_out=${timed_out}")
@@ -1005,18 +1586,22 @@ fn last_gen_stats(mut prof: Profile, t0: u64, rank_ns: u64, merge_ns: u64, fork_
 }
 
 /// The UI terminal: `/dev/tty` when there is one (candidates may come from a pipe),
-/// else the standard descriptors.
-fn open_host(hopts: terminal.HostOptions) -> (terminal.Host, Option<std.os.Fd>) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
+/// else the standard descriptors. The third return is the keyboard's own
+/// descriptor — the `/dev/tty` fd the host reads through, `0` in the
+/// fallback (never reached past the is-tty check) — for readiness probes:
+/// stdout may be the shell's capture pipe (`f=$(find . | bzf)`), whose
+/// readiness has nothing to do with the keyboard.
+fn open_host(hopts: terminal.HostOptions) -> (terminal.Host, Option<std.os.Fd>, i32) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
     let r: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open("/dev/tty", .ReadWrite)
     match r {
         .Ok(fd) => {
             let raw: i32 = fd.borrow().raw_fd()
             let h: terminal.Host = terminal.host_open_fds(raw, raw, hopts)
-            (h, .Some(fd))
+            (h, .Some(fd), raw)
         }
         .Err(_) => {
             let h: terminal.Host = terminal.Host.open_options(hopts)
-            (h, .None)
+            (h, .None, 0i32)
         }
     }
 }
@@ -1058,12 +1643,27 @@ fn stdin_pipe_read(deadline_ns: u64, mut dest: [u8]) -> i64 needs { std.os.Libc 
         return 0i64
     }
     let n: i64 = std.os.Libc.read(0, mut dest) catch {
-        std.os.Errno { code: c } => if c == std.os.EINTR { 0i64 } else { return -1i64 }
+        // EINTR and EAGAIN (== EWOULDBLOCK on Linux) read as "nothing this
+        // round": a non-blocking fd 0 must never be mistaken for EOF
+        std.os.Errno { code: c } => if c == std.os.EINTR || c == std.os.EAGAIN { 0i64 } else { return -1i64 }
     }
     if n <= 0i64 {
         return -1i64
     }
     n
+}
+
+/// Whether keyboard input is already waiting: `poll(0)` on the keyboard's
+/// own descriptor (`kbd_fd` from [[open_host]] — the `/dev/tty` fd the
+/// terminal host reads through), never on stdout: with
+/// `f=$(find . | bzf)` fd 1 is the shell's capture pipe, not the keyboard.
+/// One syscall, no wait.
+fn pump_key_ready(kbd_fd: i32) -> bool needs { std.os.Libc } {
+    let fds: std.os.PollBatch = std.os.poll_batch(kbd_fd, std.os.POLLIN)
+    let rdy: i32 = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), 0i32) catch {
+        std.os.Errno { .. } => 0i32
+    }
+    rdy > 0
 }
 
 /// Draws `line` at `(col0, row)` with matched spans in `hot` and the rest in `base`.
@@ -1110,46 +1710,59 @@ priv fn draw_ansi_line_runs(mut g: terminal.Grid, row: u64, col0: u64, max_cols:
     let run_i: u64 = 0u64
     let plain_off: u64 = 0u64
     let i: u64 = 0u64
-    let seg_from: u64 = 0u64
-    let seg_style: terminal.Style = base
-    let have_seg: bool = false
     while i < n {
-        if ansi.is_control(b, i) {
-            if have_seg && i > seg_from && col < limit {
+        // the row is full: nothing past this point is visible (a long line
+        // stops here instead of walking its whole tail)
+        if col >= limit {
+            return
+        }
+        // one jump to the next control (the same scanner the strip walk
+        // uses), then one pass over the plain segment it bounds
+        let next: u64 = ansi.find_control(b, i, n)
+        let seg_end: u64 = if next < n { next } else { n }
+        if seg_end > i {
+            // flush the SGR state's style per visible byte, merging equal
+            // neighbours into one put_str_range
+            let seg_from: u64 = i
+            let seg_style: terminal.Style = base
+            let have_seg: bool = false
+            while i < seg_end {
+                while run_i < runs.len() && plain_off >= runs[run_i].to {
+                    run_i += 1u64
+                }
+                let in_run: bool = run_i < runs.len() && plain_off >= runs[run_i].from
+                let style: terminal.Style = ansi_cell_style(st, base, hot, in_run, is_cur)
+                if !have_seg {
+                    seg_from = i
+                    seg_style = style
+                    have_seg = true
+                } else if style != seg_style {
+                    col = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, i, seg_style)
+                    seg_from = i
+                    seg_style = style
+                }
+                plain_off += 1u64
+                i += 1u64
+                if col >= limit {
+                    break
+                }
+            }
+            if have_seg && seg_from < i && col < limit {
                 col = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, i, seg_style)
             }
-            have_seg = false
-            let end: u64 = ansi.sequence_end(b, i)
-            match sgr_param_span(b, i, end) {
-                .Some((lo, hi)) => {
-                    st = apply_sgr(st, b[lo..hi])
-                }
-                .None => ()
-            }
-            i = end
-        } else {
-            while run_i < runs.len() && plain_off >= runs[run_i].to {
-                run_i += 1u64
-            }
-            let in_run: bool = run_i < runs.len() && plain_off >= runs[run_i].from
-            let style: terminal.Style = ansi_cell_style(st, base, hot, in_run, is_cur)
-            if !have_seg {
-                seg_from = i
-                seg_style = style
-                have_seg = true
-            } else if style != seg_style {
-                if col < limit {
-                    col = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, i, seg_style)
-                }
-                seg_from = i
-                seg_style = style
-            }
-            plain_off += 1u64
-            i += 1u64
         }
-    }
-    if have_seg && seg_from < n && col < limit {
-        let _ : u64 = terminal.put_str_range(mut g, col, row, limit - col, raw, seg_from, n, seg_style)
+        if i >= n {
+            break
+        }
+        // the control at `i` (find_control landed on it): apply SGR, skip
+        let end: u64 = ansi.sequence_end(b, i)
+        match sgr_param_span(b, i, end) {
+            .Some((lo, hi)) => {
+                st = apply_sgr(st, b[lo..hi])
+            }
+            .None => ()
+        }
+        i = end
     }
 }
 
@@ -1365,6 +1978,28 @@ fn handle_key(mut st: State, kc: u32, km: u8, cli: Cli) {
             st.cursor = nc
             st.dirty = true
         }
+    } else if (kc == terminal.KEY_UP || kc == terminal.KEY_DOWN) && (km == terminal.MOD_SHIFT || km == terminal.MOD_ALT) && cli.preview is .Some(_) {
+        // the preview scrolls by one line
+        if kc == terminal.KEY_UP {
+            if st.preview_scroll > 0u64 {
+                st.preview_scroll -= 1u64
+            }
+        } else {
+            st.preview_scroll += 1u64
+        }
+    } else if (kc == terminal.KEY_PAGE_UP || kc == terminal.KEY_PAGE_DOWN) && (km == terminal.MOD_SHIFT || km == terminal.MOD_ALT) && cli.preview is .Some(_) {
+        // ...and by a page
+        let page: u64 = if st.list_rows > 0u64 { st.list_rows } else { 1u64 }
+        if kc == terminal.KEY_PAGE_UP {
+            st.preview_scroll = st.preview_scroll.saturating_sub(page)
+        } else {
+            st.preview_scroll += page
+        }
+    } else if (((kc == '/' || kc == '_') && ctrl) || (kc == 'p' && km == terminal.MOD_ALT)) && cli.preview is .Some(_) {
+        // hide/show the preview window. ctrl-/ arrives from a real terminal
+        // as byte 0x1f, which the decoder reports as ctrl-_ (0x1f + 0x40),
+        // so both spellings toggle
+        st.preview_hidden = !st.preview_hidden
     } else if kc == terminal.KEY_UP && bare || kc == 'p' && ctrl {
         // up the screen: toward worse matches in default layout (the list
         // is drawn bottom-up), toward the best in reverse

@@ -136,10 +136,13 @@ def build_launcher():
     return LAUNCHER
 
 
-def spawn(binary, args, corpus, env_extra=None):
+def spawn(binary, args, corpus, env_extra=None, hold_eof=False):
     """Tool under a pty in its own session, stdin = pipe fed by `cat CORPUS`
     (None = a pipe held open and silent). Returns (tool pid, pty master,
-    cat pid or None)."""
+    cat pid or None). With `hold_eof` the harness keeps its own write end of
+    the corpus pipe open: the fed data arrives, EOF does not — the caller
+    releases it later ([[Session.release_eof]]), so an at-EOF decision (like
+    --exit-0) cannot race the tool's first draws."""
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     pipe_r, pipe_w = os.pipe()
@@ -156,11 +159,11 @@ def spawn(binary, args, corpus, env_extra=None):
     pid = os.posix_spawn(build_launcher(), [LAUNCHER, binary] + args, env, file_actions=actions)
     os.close(slave)
     os.close(pipe_r)
-    if corpus is not None:
+    if corpus is not None and not hold_eof:
         os.close(pipe_w)
-    # with no corpus the write end stays open (and silent) in the harness:
-    # the `tail -f` shape
-    return pid, master, cat_pid, (None if corpus is not None else pipe_w)
+    # with no corpus (or hold_eof) the write end stays open in the harness:
+    # the `tail -f` shape, or a caller-controlled end of input
+    return pid, master, cat_pid, (pipe_w if corpus is None or hold_eof else None)
 
 
 COUNTER = re.compile(r"^\s*(\d+)/(\d+)")
@@ -249,11 +252,11 @@ class Fzf(Tool):
 
 
 class Session:
-    def __init__(self, tool, corpus_path, total_lines, env_extra=None):
+    def __init__(self, tool, corpus_path, total_lines, env_extra=None, hold_eof=False):
         self.tool = tool
         self.total = total_lines
         self.pid, self.master, self.cat_pid, self.hold_w = spawn(
-            tool.binary, tool.args, corpus_path, env_extra if env_extra is not None else tool.env_extra)
+            tool.binary, tool.args, corpus_path, env_extra if env_extra is not None else tool.env_extra, hold_eof)
         self.screen = TermScreen(COLS, ROWS)
         self.stream = pyte.ByteStream(self.screen)
         self.last_output = None
@@ -284,6 +287,12 @@ class Session:
             os.write(self.master, rep)
         self.last_output = time.perf_counter()
         return True
+
+    def release_eof(self):
+        """Closes the held-open corpus pipe write end: the tool reads EOF."""
+        if self.hold_w is not None:
+            os.close(self.hold_w)
+            self.hold_w = None
 
     def wait_for(self, pred, timeout):
         """First time `pred(display)` holds, or None."""

@@ -2931,3 +2931,835 @@ test "ansi cli parse" {
     assert cli2.ansi
     assert cli2.query == "x"
 }
+
+test "ansi keeps one cr of a cr cr lf line" {
+    // "\x1b[31mfoo\r\r\n": ONE \r is stripped (the separator rule), the
+    // other stays in both the plain view and the colored raw view
+    let lines: Lines = empty_lines_with(true)
+    let _ : u64 = feed_chunk(mut lines, "\x1b[31mfoo\r\r\nplain\r\r\n")
+    let _ : u64 = feed_eof(mut lines)
+    assert line_view(lines, 0u64) == "foo\r"
+    assert line_ansi_view(lines, 0u64) is .Some("\x1b[31mfoo\r")
+    assert line_view(lines, 1u64) == "plain\r"
+    // and the plain path (no --ansi) keeps the same one-\r rule
+    let plain: Lines = lines_of("foo\r\r\n")
+    assert line_view(plain, 0u64) == "foo\r"
+    // line_len (the ranking tie-break length) counts the kept \r
+    assert line_len(lines, 0u64) == 4u64
+}
+
+// ─── Stage 7: the preview window ──────────────────────────────────────────
+
+test "parse preview window defaults and all parts" {
+    let d: PreviewWindow = match parse_preview_window("") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert d.pos is .Right
+    assert d.size is .Percent { pct: 50u16 }
+    assert d.border is .Rounded
+    assert !d.wrap
+    assert !d.hidden
+    let w1: PreviewWindow = match parse_preview_window("right:50%:wrap") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w1.pos is .Right
+    assert w1.wrap
+    let w2: PreviewWindow = match parse_preview_window("down:40%:border-sharp") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w2.pos is .Down
+    assert w2.border is .Sharp
+    let w3: PreviewWindow = match parse_preview_window("up:12:noborder:hidden") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w3.pos is .Up
+    assert w3.size is .Cells { n: 12u16 }
+    assert w3.border is .None
+    assert w3.hidden
+    // parts in any order, later ones win
+    let w4: PreviewWindow = match parse_preview_window("wrap:left:20") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w4.pos is .Left
+    assert w4.size is .Cells { n: 20u16 }
+    assert w4.wrap
+    let w5: PreviewWindow = match parse_preview_window("nowrap:hidden:70%:border-horizontal") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert !w5.wrap
+    assert w5.hidden
+    assert w5.size is .Percent { pct: 70u16 }
+    assert w5.border is .Horizontal
+}
+
+test "parse preview window rejects bad specs" {
+    match parse_preview_window("sideways") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+    match parse_preview_window("right:0%") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+    match parse_preview_window("right:101%") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+    match parse_preview_window("right:abc") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+    match parse_preview_window("right:0") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+    match parse_preview_window("border-fancy") {
+        .Ok(_) => assert false
+        .Err(_) => assert true
+    }
+}
+
+test "parse preview window later position wins" {
+    // a later position part wins over an earlier one, consistently (fzf's
+    // rule) — no duplicate-position rejection asymmetry
+    let w1: PreviewWindow = match parse_preview_window("left:down") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w1.pos is .Down
+    let w2: PreviewWindow = match parse_preview_window("right:left") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w2.pos is .Left
+    let w3: PreviewWindow = match parse_preview_window("up:right:50%") {
+        .Ok(w) => w
+        .Err(m) => { assert false; PreviewWindow {} }
+    }
+    assert w3.pos is .Right
+    assert w3.size is .Percent { pct: 50u16 }
+}
+
+test "preview inner area by border style" {
+    let area: ui.tokens.Area = ui.tokens.Area { x: 10u16, y: 4u16, w: 50u16, h: 20u16 }
+    // a full box costs a column each side and a row top and bottom
+    let boxed: (u16, u16) = preview_inner(PreviewWindow { border: .Rounded }, area)
+    assert boxed.0 == 48u16
+    assert boxed.1 == 18u16
+    // a horizontal border has no left or right sides: full width, two rows less
+    let hbar: (u16, u16) = preview_inner(PreviewWindow { border: .Horizontal }, area)
+    assert hbar.0 == 50u16
+    assert hbar.1 == 18u16
+    // no border: the whole area
+    let bare: (u16, u16) = preview_inner(PreviewWindow { border: .None }, area)
+    assert bare.0 == 50u16
+    assert bare.1 == 20u16
+    // a too-short horizontal area draws no rows (but keeps the width)
+    let tiny: (u16, u16) = preview_inner(PreviewWindow { border: .Horizontal }, ui.tokens.Area { x: 0u16, y: 0u16, w: 50u16, h: 1u16 })
+    assert tiny.0 == 50u16
+    assert tiny.1 == 0u16
+}
+
+test "split preview layout all directions and guards" {
+    // right 50% of 100x20
+    let l: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 20u16, .Right, .Percent { pct: 50u16 })
+    assert l.show
+    assert l.list.w == 50u16
+    assert l.preview.w == 50u16
+    assert l.preview.x == 50u16
+    assert l.list.h == 20u16
+    // left 10 cells
+    let l2: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 20u16, .Left, .Cells { n: 10u16 })
+    assert l2.preview.x == 0u16
+    assert l2.preview.w == 10u16
+    assert l2.list.x == 10u16
+    assert l2.list.w == 90u16
+    // down 25% of 20 rows
+    let l3: PreviewLayout = split_preview_layout(2u16, 1u16, 100u16, 20u16, .Down, .Percent { pct: 25u16 })
+    assert l3.preview.h == 5u16
+    assert l3.preview.y == 16u16
+    assert l3.list.h == 15u16
+    assert l3.list.y == 1u16
+    // up 6 cells
+    let l4: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 20u16, .Up, .Cells { n: 6u16 })
+    assert l4.preview.y == 0u16
+    assert l4.preview.h == 6u16
+    assert l4.list.y == 6u16
+    // a 100% share leaves the list nothing: hidden
+    let l5: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 20u16, .Right, .Percent { pct: 100u16 })
+    assert !l5.show
+    assert l5.list.w == 100u16
+    // tiny screens hide the preview, the list keeps the whole area
+    let l6: PreviewLayout = split_preview_layout(0u16, 0u16, 10u16, 20u16, .Right, .Percent { pct: 50u16 })
+    assert !l6.show
+    assert l6.list.w == 10u16
+    let l7: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 4u16, .Down, .Percent { pct: 50u16 })
+    assert !l7.show
+    assert l7.list.h == 4u16
+    // cells larger than the axis clamp to the axis (and then hide)
+    let l8: PreviewLayout = split_preview_layout(0u16, 0u16, 100u16, 20u16, .Right, .Cells { n: 999u16 })
+    assert !l8.show
+}
+
+test "shell quote wraps safely" {
+    assert shell_quote("plain") == "'plain'"
+    assert shell_quote("two words") == "'two words'"
+    assert shell_quote("a'b") == "'a'\\''b'"
+    assert shell_quote("$(whoami)") == "'$(whoami)'"
+    assert shell_quote("`id`") == "'`id`'"
+    assert shell_quote("x; rm -rf /") == "'x; rm -rf /'"
+    assert shell_quote("") == "''"
+}
+
+test "expand preview cmd placeholders" {
+    // no placeholder: verbatim
+    assert expand_preview_cmd("git log", "line", "q", 3u64, []) == "git log"
+    // {} quotes the line
+    assert expand_preview_cmd("echo {}", "a b", "q", 3u64, []) == "echo 'a b'"
+    // {r} keeps it raw
+    assert expand_preview_cmd("echo {r}", "a b", "q", 3u64, []) == "echo a b"
+    // {q} quotes the query
+    assert expand_preview_cmd("echo {q}", "line", "x y", 3u64, []) == "echo 'x y'"
+    // {n} is the line number
+    assert expand_preview_cmd("sed -n {n}p file", "line", "q", 42u64, []) == "sed -n 42p file"
+    // {+} joins the marked lines quoted, falling back to {} with none
+    assert expand_preview_cmd("echo {+}", "cur", "q", 0u64, ["a b", "c"]) == "echo 'a b' 'c'"
+    assert expand_preview_cmd("echo {+}", "cur", "q", 0u64, []) == "echo 'cur'"
+    // all together
+    let all: str = expand_preview_cmd("f {} {r} {q} {n} {+}", "L", "Q", 7u64, ["M"])
+    assert all == "f 'L' L 'Q' 7 'M'"
+    // an injection attempt stays one quoted argument
+    let bad: str = expand_preview_cmd("run {}", "'; rm -rf /; echo '", "q", 0u64, [])
+    assert bad == "run ''\\''; rm -rf /; echo '\\'''"
+}
+
+test "expand preview cmd never double substitutes" {
+    // the single left-to-right pass: what a placeholder expands to is final,
+    // so placeholders arriving inside the line or query text stay literal
+    // (the chained-replace version re-scanned them and could break quotes)
+    let a: str = expand_preview_cmd("echo {} {q}", "a {q} b", "x'y", 0u64, [])
+    assert a == "echo 'a {q} b' 'x'\\''y'"
+    // a `{}` inside a marked line is data, not a placeholder
+    let b: str = expand_preview_cmd("echo {+} {}", "foo", "q", 0u64, ["{}"])
+    assert b == "echo '{}' 'foo'"
+    // raw `{r}` output containing placeholders is not re-expanded either
+    let c: str = expand_preview_cmd("echo {r} {q}", "a {q} b", "c {} d", 0u64, [])
+    assert c == "echo a {q} b 'c {} d'"
+    // unknown brace groups pass through untouched
+    let d: str = expand_preview_cmd("echo {x} {", "L", "Q", 1u64, [])
+    assert d == "echo {x} {"
+}
+
+test "preview split lines tabs cr and invalid bytes" {
+    let v: Vec<u8> = std.bytes.of_str("a\tb\n")
+    v.push_bytes(std.bytes.of_str("c\r\n").view_of())
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("d\n\n").view_of())
+    let lines: Vec<str> = preview_split_lines(v.view_of())
+    // tab expands to 4 spaces, \r drops, invalid shadows to ?, trailing
+    // empty piece is not a line
+    assert lines.len() == 3u64
+    assert lines[0u64] == "a    b"
+    assert lines[1u64] == "c"
+    assert lines[2u64] == "?d"
+}
+
+test "preview split lines keeps ansi codes" {
+    let lines: Vec<str> = preview_split_lines(std.bytes.of_str("\x1b[31mred\x1b[0m\nplain\n").view_of())
+    assert lines.len() == 2u64
+    assert lines[0u64] == "\x1b[31mred\x1b[0m"
+    assert lines[1u64] == "plain"
+}
+
+test "preview split lines caps the line count" {
+    let v: Vec<u8> = std.bytes.of_str("")
+    let i: u64 = 0u64
+    while i < 5000u64 {
+        v.push_bytes(std.bytes.of_str("line\n").view_of())
+        i += 1u64
+    }
+    let lines: Vec<str> = preview_split_lines(v.view_of())
+    assert lines.len() == PREVIEW_MAX_LINES
+}
+
+test "preview cli parse" {
+    let v: Vec<str> = []
+    v.push("--preview")
+    v.push("echo {}")
+    v.push("--preview-window=down:30%:wrap")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.preview is .Some("echo {}")
+    assert cli.preview_window.pos is .Down
+    assert cli.preview_window.size is .Percent { pct: 30u16 }
+    assert cli.preview_window.wrap
+    assert cli.bad is .None
+    let w: Vec<str> = []
+    w.push("--preview=cat {n}")
+    w.push("--preview-window")
+    w.push("left:15:noborder")
+    let cli2: Cli = parse_cli(argv_of(w))
+    assert cli2.preview is .Some("cat {n}")
+    assert cli2.preview_window.pos is .Left
+    assert cli2.preview_window.border is .None
+    let bad: Vec<str> = []
+    bad.push("--preview-window=wat")
+    let cli3: Cli = parse_cli(argv_of(bad))
+    assert cli3.bad is .Some(_)
+    let missing: Vec<str> = []
+    missing.push("--preview")
+    let cli4: Cli = parse_cli(argv_of(missing))
+    assert cli4.bad is .Some(_)
+}
+
+test "preview state is zero cost when off" {
+    provide { std.sys.Host, SigGuard } {
+    let cli: Cli = Cli {}
+    let pv: PreviewState = preview_state_new(cli)
+    assert !pv.on
+    assert pv.due_ns == 0u64
+    assert !pv.child_alive
+    assert pv.lines.is_empty()
+    // the tick does nothing at all
+    let slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>> = std.sync.Mutex.new(.None)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let st: State = ui_test_state([0u64, 1u64])
+    let xb: Vec<u8> = std.bytes.of_str("x")
+    let active: bool = preview_tick(mut pv, mut buf, slot, .Some((0u64, xb)), "q", [], (40u16, 10u16), mut st)
+    assert !active
+    assert pv.due_ns == 0u64
+    assert pv.lines.is_empty()
+    // the slot is linear: consume it (nothing was ever spawned)
+    match std.sync.Mutex.into_inner(move slot) {
+        .Some(ch) => std.sys.ReadPipeChild.abort(move ch)
+        .None => ()
+    }
+    }
+}
+
+test "preview hidden mid debounce reschedules on show" {
+    provide { std.sys.Host, SigGuard } {
+        let cli: Cli = Cli { preview: .Some("echo {}") }
+        let pv: PreviewState = preview_state_new(cli)
+        let slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>> = std.sync.Mutex.new(.None)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let st: State = ui_test_state([0u64, 1u64])
+        // with room: the target schedules (debounce pending, no spawn yet)
+        let a1: bool = preview_tick(mut pv, mut buf, slot, .Some((7u64, std.bytes.of_str("line seven"))), "", [], (40u16, 10u16), mut st)
+        assert a1
+        assert pv.want_valid
+        assert pv.due_ns != 0u64
+        // hidden (no room) mid-debounce: the pending spawn is cancelled and
+        // the target forgotten — the content never finished
+        let a2: bool = preview_tick(mut pv, mut buf, slot, .Some((7u64, std.bytes.of_str("line seven"))), "", [], (0u16, 0u16), mut st)
+        assert !a2
+        assert !pv.want_valid
+        assert pv.due_ns == 0u64
+        // shown again on the same line: the command is re-scheduled, not
+        // left as an empty preview forever
+        let a3: bool = preview_tick(mut pv, mut buf, slot, .Some((7u64, std.bytes.of_str("line seven"))), "", [], (40u16, 10u16), mut st)
+        assert a3
+        assert pv.want_valid
+        assert pv.due_ns != 0u64
+        // the slot is linear: consume it (nothing was ever spawned)
+        match std.sync.Mutex.into_inner(move slot) {
+            .Some(ch) => std.sys.ReadPipeChild.abort(move ch)
+            .None => ()
+        }
+    }
+}
+
+test "preview hidden with a live child reschedules on show" {
+    provide { std.sys.Host, SigGuard } {
+        let slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>> = std.sync.Mutex.new(.None)
+        match preview_spawn("sleep 10", "x", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                preview_slot_set(slot, c)
+                let cli: Cli = Cli { preview: .Some("echo {}") }
+                let pv: PreviewState = preview_state_new(cli)
+                // the debounce already fired: the child in the slot is the
+                // running preview of line 7
+                pv.want_valid = true
+                pv.want_gid = 7u64
+                let wl: Vec<u8> = std.bytes.of_str("line seven")
+                pv.want_line = wl
+                pv.want_cols = 40u16
+                pv.want_rows = 10u16
+                pv.child_alive = true
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let st: State = ui_test_state([0u64, 1u64])
+                // hidden while the child runs: killed at once, target forgotten
+                let a1: bool = preview_tick(mut pv, mut buf, slot, .Some((7u64, std.bytes.of_str("line seven"))), "", [], (0u16, 0u16), mut st)
+                assert !a1
+                assert !pv.child_alive
+                assert !pv.want_valid
+                // shown again on the same line: re-scheduled
+                let a2: bool = preview_tick(mut pv, mut buf, slot, .Some((7u64, std.bytes.of_str("line seven"))), "", [], (40u16, 10u16), mut st)
+                assert a2
+                assert pv.want_valid
+                assert pv.due_ns != 0u64
+            }
+            .None => assert false
+        }
+        // the slot is linear: consume whatever is left (the sleep was killed)
+        match std.sync.Mutex.into_inner(move slot) {
+            .Some(ch) => std.sys.ReadPipeChild.abort(move ch)
+            .None => ()
+        }
+    }
+}
+
+test "handle key preview scroll and toggle" {
+    let cli: Cli = Cli { preview: .Some("echo") }
+    let st: State = ui_test_state([0u64, 1u64, 2u64])
+    handle_key(mut st, terminal.KEY_DOWN, terminal.MOD_SHIFT, cli)
+    assert st.preview_scroll == 1u64
+    handle_key(mut st, terminal.KEY_DOWN, terminal.MOD_ALT, cli)
+    assert st.preview_scroll == 2u64
+    handle_key(mut st, terminal.KEY_UP, terminal.MOD_SHIFT, cli)
+    assert st.preview_scroll == 1u64
+    handle_key(mut st, terminal.KEY_PAGE_DOWN, terminal.MOD_SHIFT, cli)
+    assert st.preview_scroll == 6u64
+    handle_key(mut st, terminal.KEY_PAGE_UP, terminal.MOD_ALT, cli)
+    assert st.preview_scroll == 1u64
+    // at zero it stays zero
+    handle_key(mut st, terminal.KEY_UP, terminal.MOD_SHIFT, cli)
+    handle_key(mut st, terminal.KEY_UP, terminal.MOD_SHIFT, cli)
+    assert st.preview_scroll == 0u64
+    // toggle hides
+    assert !st.preview_hidden
+    handle_key(mut st, '/', terminal.MOD_CTRL, cli)
+    assert st.preview_hidden
+    handle_key(mut st, 'p', terminal.MOD_ALT, cli)
+    assert !st.preview_hidden
+    // a real terminal sends ctrl-/ as byte 0x1f, which the decoder reports
+    // as ctrl-_: the same toggle
+    handle_key(mut st, '_', terminal.MOD_CTRL, cli)
+    assert st.preview_hidden
+    handle_key(mut st, '_', terminal.MOD_CTRL, cli)
+    assert !st.preview_hidden
+    // without --preview the same keys fall through to movement
+    let cli2: Cli = Cli {}
+    let st2: State = ui_test_state([0u64, 1u64, 2u64])
+    handle_key(mut st2, terminal.KEY_DOWN, terminal.MOD_SHIFT, cli2)
+    assert st2.preview_scroll == 0u64
+    assert st2.pos == 1u64
+}
+
+test "preview runner simple command with ansi output" {
+    provide { std.sys.Host, SigGuard } {
+        match preview_spawn("printf '\\033[31mhi\\033[0m\\nline2\\n'", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let ch: std.sys.ReadPipeChild = c
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let t0: u64 = std.perf.now_ns()
+                let reading: bool = true
+                while reading {
+                    let n: u64 = std.sys.ReadPipeChild.read_within(mut ch, mut buf, 200000000u64) catch { std.sys.IoError { .. } => 0u64 }
+                    if n == 0u64 || std.perf.now_ns() - t0 > 3000000000u64 {
+                        reading = false
+                    }
+                }
+                match try std.sys.ReadPipeChild.close(move ch) {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
+                assert std.text.from_utf8_lossy(buf.view_of()) == "\x1b[31mhi\x1b[0m\nline2\n"
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "preview runner kill sleep 10 instantly" {
+    provide { std.sys.Host, SigGuard } {
+        match preview_spawn("sleep 10", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let t0: u64 = std.perf.now_ns()
+                std.sys.ReadPipeChild.abort(move c)
+                let took_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+                // a group kill is immediate: nothing waits for the child
+                assert took_ms < 500u64
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "preview runner yes hits the cap without hanging" {
+    provide { std.sys.Host, SigGuard } {
+        match preview_spawn("yes hello", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let ch: std.sys.ReadPipeChild = c
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let t0: u64 = std.perf.now_ns()
+                let capped: bool = false
+                while !capped {
+                    let n: u64 = std.sys.ReadPipeChild.read_within(mut ch, mut buf, 100000000u64) catch { std.sys.IoError { .. } => 0u64 }
+                    if buf.len() >= PREVIEW_MAX_BYTES || count_lines_buf(buf.view_of()) >= PREVIEW_MAX_LINES {
+                        capped = true
+                    }
+                    if n == 0u64 || std.perf.now_ns() - t0 > 3000000000u64 {
+                        capped = true
+                    }
+                }
+                std.sys.ReadPipeChild.abort(move ch)
+                let took_ms: u64 = (std.perf.now_ns() - t0) / 100000u64
+                // the read stopped at the cap and the kill was instant
+                assert buf.len() < PREVIEW_MAX_BYTES + 65536u64
+                assert took_ms < 30000u64
+                let lines: Vec<str> = preview_split_lines(buf.view_of())
+                assert lines.len() <= PREVIEW_MAX_LINES
+                assert lines[0u64] == "hello"
+            }
+            .None => assert false
+        }
+    }
+}
+
+// ─── v0.3.0 blockers: the signal guard and raw preview bytes ───────────────
+
+test "signal guard installs takes and restores" {
+    provide { SigGuard } {
+        // all four install cleanly; nothing recorded yet; pgid 0 stays 0
+        assert SigGuard.install(std.os.SIGHUP) == 0i32
+        assert SigGuard.install(std.os.SIGINT) == 0i32
+        assert SigGuard.install(std.os.SIGQUIT) == 0i32
+        assert SigGuard.install(std.os.SIGTERM) == 0i32
+        assert SigGuard.take() == 0i32
+        SigGuard.set_pgid(0i32)
+        // the block/unblock bracket round-trips on this thread
+        SigGuard.block()
+        SigGuard.set_pgid(123i32)
+        SigGuard.set_pgid(0i32)
+        SigGuard.unblock()
+        // clean up: the test process must keep default dispositions
+        assert SigGuard.restore(std.os.SIGHUP) == 0i32
+        assert SigGuard.restore(std.os.SIGINT) == 0i32
+        assert SigGuard.restore(std.os.SIGQUIT) == 0i32
+        assert SigGuard.restore(std.os.SIGTERM) == 0i32
+    }
+}
+
+test "shell quote bytes keeps non utf-8 intact" {
+    // caf\xe9 \xff.txt wrapped in quotes with not one byte changed
+    let v: Vec<u8> = []
+    v.push_bytes(std.bytes.of_str("caf").view_of())
+    v.push(0xe9u8)
+    v.push_bytes(std.bytes.of_str(" .txt").view_of())
+    v.push(0xffu8)
+    let q: Vec<u8> = shell_quote_bytes(v.view_of())
+    assert q.len() == v.len() + 2u64
+    assert q[0u64] == 39u8
+    assert q[q.len() - 1u64] == 39u8
+    let i: u64 = 0u64
+    while i < v.len() {
+        assert q[i + 1u64] == v[i]
+        i += 1u64
+    }
+    // a quote inside: a'b -> 'a'\''b' (8 bytes)
+    let w: Vec<u8> = std.bytes.of_str("a'b")
+    let r: Vec<u8> = shell_quote_bytes(w.view_of())
+    assert r.len() == 8u64
+    assert r[0u64] == 39u8
+    assert r[1u64] == 'a'
+    assert r[2u64] == 39u8
+    assert r[3u64] == '\\'
+    assert r[4u64] == 39u8
+    assert r[5u64] == 39u8
+    assert r[6u64] == 'b'
+    assert r[7u64] == 39u8
+}
+
+test "expand preview cmd bytes passes raw bytes" {
+    // the acceptance case: a filename no decoder can carry reaches sh -c
+    // as those very bytes, quoted, never shadowed to '?'
+    let line: Vec<u8> = []
+    line.push_bytes(std.bytes.of_str("caf").view_of())
+    line.push(0xe9u8)
+    line.push_bytes(std.bytes.of_str(" .txt").view_of())
+    line.push(0xffu8)
+    let t: Vec<u8> = std.bytes.of_str("printf \"%s\" {}")
+    let out: Vec<u8> = expand_preview_cmd_bytes(t.view_of(), line.view_of(), "", 0u64, [])
+    let want: Vec<u8> = []
+    want.push_bytes(std.bytes.of_str("printf \"%s\" ").view_of())
+    want.push(39u8)
+    want.push_bytes(line.view_of())
+    want.push(39u8)
+    assert out.len() == want.len()
+    let i: u64 = 0u64
+    while i < out.len() {
+        assert out[i] == want[i]
+        i += 1u64
+    }
+    // the double-substitution guard holds on bytes too: a {q} inside the
+    // line stays literal, and the query's quote is escaped
+    let ln: Vec<u8> = std.bytes.of_str("a {q} b")
+    let qy: Vec<u8> = std.bytes.of_str("x'y")
+    let tp: Vec<u8> = std.bytes.of_str("echo {} {q}")
+    let o2: Vec<u8> = expand_preview_cmd_bytes(tp.view_of(), ln.view_of(), qy.view_of(), 0u64, [])
+    let w2: Vec<u8> = std.bytes.of_str("echo 'a {q} b' 'x'\\''y'")
+    assert o2.len() == w2.len()
+    let k: u64 = 0u64
+    while k < o2.len() {
+        assert o2[k] == w2[k]
+        k += 1u64
+    }
+}
+
+test "preview runner passes non utf-8 bytes to sh intact" {
+    provide { std.sys.Host, SigGuard } {
+        // end to end: {} becomes the raw bytes in the child's argv, the
+        // child echoes them back, not one byte shadowed to '?'
+        let line: Vec<u8> = []
+        line.push_bytes(std.bytes.of_str("caf").view_of())
+        line.push(0xe9u8)
+        line.push_bytes(std.bytes.of_str(" .txt").view_of())
+        line.push(0xffu8)
+        match preview_spawn("printf '%s' {}", line.view_of(), "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let ch: std.sys.ReadPipeChild = c
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let t0: u64 = std.perf.now_ns()
+                let reading: bool = true
+                while reading {
+                    let n: u64 = std.sys.ReadPipeChild.read_within(mut ch, mut buf, 200000000u64) catch { std.sys.IoError { .. } => 0u64 }
+                    if n == 0u64 || std.perf.now_ns() - t0 > 3000000000u64 {
+                        reading = false
+                    }
+                }
+                match try std.sys.ReadPipeChild.close(move ch) {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
+                let got: [u8] = buf.view_of()
+                assert got.len() == line.len()
+                let i: u64 = 0u64
+                while i < got.len() {
+                    assert got[i] == line[i]
+                    i += 1u64
+                }
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "preview runner merges stderr and sets the size env" {
+    provide { std.sys.Host, SigGuard } {
+        // stderr merged into the captured pipe (2>&1)
+        match preview_spawn("printf out; printf err 1>&2", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let ch: std.sys.ReadPipeChild = c
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let t0: u64 = std.perf.now_ns()
+                let reading: bool = true
+                while reading {
+                    let n: u64 = std.sys.ReadPipeChild.read_within(mut ch, mut buf, 200000000u64) catch { std.sys.IoError { .. } => 0u64 }
+                    if n == 0u64 || std.perf.now_ns() - t0 > 3000000000u64 {
+                        reading = false
+                    }
+                }
+                match try std.sys.ReadPipeChild.close(move ch) {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
+                assert std.text.from_utf8_lossy(buf.view_of()) == "outerr"
+            }
+            .None => assert false
+        }
+        // the child sizes itself to the window: FZF_PREVIEW_COLUMNS/LINES
+        match preview_spawn("printf \"$$FZF_PREVIEW_COLUMNS/$$FZF_PREVIEW_LINES\"", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let ch: std.sys.ReadPipeChild = c
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                let t0: u64 = std.perf.now_ns()
+                let reading: bool = true
+                while reading {
+                    let n: u64 = std.sys.ReadPipeChild.read_within(mut ch, mut buf, 200000000u64) catch { std.sys.IoError { .. } => 0u64 }
+                    if n == 0u64 || std.perf.now_ns() - t0 > 3000000000u64 {
+                        reading = false
+                    }
+                }
+                match try std.sys.ReadPipeChild.close(move ch) {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
+                assert std.text.from_utf8_lossy(buf.view_of()) == "40/10"
+            }
+            .None => assert false
+        }
+    }
+}
+
+// ─── v0.3.0 QA fixes: B1 (EOF with a live child) ────────────────────────────
+
+test "preview poll EOF with a live child kills the group at once" {
+    provide { std.sys.Host, SigGuard } {
+        // the child closes its own stdout (EOF on the pipe) and keeps
+        // running: a blocking close()'s waitpid would freeze for 30 s —
+        // the poll must answer Done at once with the group killed
+        match preview_spawn("exec >/dev/null 2>&1; sleep 30", "", "", 0u64, [], 40u16, 10u16) {
+            .Some(c) => {
+                let slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>> = std.sync.Mutex.new(.None)
+                preview_slot_set(slot, c)
+                let t0: u64 = std.perf.now_ns()
+                let done: bool = false
+                let rounds: u64 = 0u64
+                while !done {
+                    match preview_poll(slot) {
+                        .Done => done = true
+                        .Idle => ()
+                        .Chunk { data: _ } => ()
+                    }
+                    rounds += 1u64
+                    if !done && std.perf.now_ns() - t0 > 2000000000u64 {
+                        done = true
+                        // timed out waiting: force the kill path so the
+                        // slot is consumed either way, then fail below
+                    }
+                }
+                let took_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+                // the slot is linear: consume whatever is left
+                match std.sync.Mutex.into_inner(move slot) {
+                    .Some(ch) => std.sys.ReadPipeChild.abort(move ch)
+                    .None => ()
+                }
+                assert took_ms < 2000u64
+            }
+            .None => assert false
+        }
+    }
+}
+
+// ─── v0.3.0 final review: UTF-8-safe preview line drawing ─────────────────
+
+fn utf8_test_screen() -> terminal.Screen {
+    let caps: terminal.Caps = terminal.Caps { color: std.sys.ColorDepth.Truecolor, glyphs: terminal.Glyphs.Block, glyph_override: false }
+    let look: terminal.Look = terminal.look_from_caps(caps, .Dark)
+    terminal.Screen.new(look, 40u16, 12u16)
+}
+
+fn utf8_test_paint() -> Paint {
+    let cli: Cli = Cli {}
+    let theme: Theme = theme_from_cli(cli, false)
+    paint_of(theme)
+}
+
+test "preview line nowrap clips multibyte on char boundaries" {
+    let screen: terminal.Screen = utf8_test_screen()
+    let paint: Paint = utf8_test_paint()
+    // Arabic, each letter 2 bytes but 1 column: 24 letters = 24 columns in
+    // a 10-column window — the old byte/count mix cut mid-sequence
+    let line: str = "مرحبا بالعالم مرحبا بالعالم مر"
+    let next: u64 = draw_preview_line(mut screen.grid, 2u64, 1u64, 10u64, 5u64, 1u64, line, paint, false, false)
+    // one drawn row
+    assert next == 2u64
+    // the first cell holds a whole Arabic letter, never a broken byte run
+    assert terminal.cell_text(screen.grid, 2u64, 1u64) == "م"
+    // the 11th column (past the window) stayed untouched
+    assert terminal.cell_text(screen.grid, 12u64, 1u64) == " "
+    // three-byte box-drawing bars: the old take = min(cols, bytes) landed
+    // INSIDE a bar's 3-byte sequence here
+    let screen2: terminal.Screen = utf8_test_screen()
+    let bars: str = "───────────────────────"
+    let next2: u64 = draw_preview_line(mut screen2.grid, 2u64, 1u64, 10u64, 5u64, 1u64, bars, paint, false, false)
+    assert next2 == 2u64
+    assert terminal.cell_text(screen2.grid, 2u64, 1u64) == "─"
+    assert terminal.cell_text(screen2.grid, 11u64, 1u64) == "─"
+    assert terminal.cell_text(screen2.grid, 12u64, 1u64) == " "
+}
+
+test "preview line wrap breaks on display width not bytes" {
+    let paint: Paint = utf8_test_paint()
+    // 25 bars, 1 column each, window 10: rows of 10 + 10 + 5
+    let screen: terminal.Screen = utf8_test_screen()
+    let bars: str = "─────────────────────────"
+    let next: u64 = draw_preview_line(mut screen.grid, 2u64, 1u64, 10u64, 8u64, 1u64, bars, paint, false, true)
+    assert next == 4u64
+    assert terminal.cell_text(screen.grid, 11u64, 1u64) == "─"
+    assert terminal.cell_text(screen.grid, 12u64, 1u64) == " "
+    assert terminal.cell_text(screen.grid, 2u64, 2u64) == "─"
+    assert terminal.cell_text(screen.grid, 2u64, 3u64) == "─"
+    assert terminal.cell_text(screen.grid, 6u64, 3u64) == "─"
+    assert terminal.cell_text(screen.grid, 7u64, 3u64) == " "
+    // CJK: each char 2 columns. Window 5 fits 你好 (4), 世 would need 6 —
+    // wrap before it; the second row holds 世界
+    let screen2: terminal.Screen = utf8_test_screen()
+    let cjk: str = "你好世界"
+    let next2: u64 = draw_preview_line(mut screen2.grid, 2u64, 1u64, 5u64, 8u64, 1u64, cjk, paint, false, true)
+    assert next2 == 3u64
+    assert terminal.cell_text(screen2.grid, 2u64, 1u64) == "你"
+    assert terminal.cell_text(screen2.grid, 4u64, 1u64) == "好"
+    assert terminal.cell_text(screen2.grid, 6u64, 1u64) == " "
+    assert terminal.cell_text(screen2.grid, 2u64, 2u64) == "世"
+    assert terminal.cell_text(screen2.grid, 4u64, 2u64) == "界"
+    // Arabic wraps at the FULL width (bytes are 2x the columns; the old
+    // code wrapped at half)
+    let screen3: terminal.Screen = utf8_test_screen()
+    let ar: str = "مرحبا بالعالم مرحبا"
+    let next3: u64 = draw_preview_line(mut screen3.grid, 2u64, 1u64, 10u64, 8u64, 1u64, ar, paint, false, true)
+    // 19 columns (18 letters + the space): rows of 10 and 9
+    assert next3 == 3u64
+    assert terminal.cell_text(screen3.grid, 11u64, 1u64) != " "
+    assert terminal.cell_text(screen3.grid, 2u64, 2u64) != " "
+}
+
+test "preview line wrap skips a char wider than the window" {
+    let paint: Paint = utf8_test_paint()
+    // a double-width CJK char in a ONE-column window can never fit: it is
+    // skipped, the walk advances, and nothing hangs
+    let screen: terminal.Screen = utf8_test_screen()
+    let cjk: str = "你好"
+    let next: u64 = draw_preview_line(mut screen.grid, 2u64, 1u64, 1u64, 8u64, 1u64, cjk, paint, false, true)
+    assert next == 2u64
+    assert terminal.cell_text(screen.grid, 2u64, 1u64) == " "
+    // the same in nowrap: the window clips before the char
+    let screen2: terminal.Screen = utf8_test_screen()
+    let next2: u64 = draw_preview_line(mut screen2.grid, 2u64, 1u64, 1u64, 8u64, 1u64, cjk, paint, false, false)
+    assert next2 == 2u64
+    assert terminal.cell_text(screen2.grid, 2u64, 1u64) == " "
+}
+
+test "preview line wrap carries sgr across wrapped rows" {
+    let paint: Paint = utf8_test_paint()
+    // red bars over two wrapped rows: the SGR state must survive the wrap
+    // (the walk keeps scoring segments between the row breaks)
+    let screen: terminal.Screen = utf8_test_screen()
+    let line: str = "\x1b[31m─────────────────────\x1b[0m"
+    let next: u64 = draw_preview_line(mut screen.grid, 2u64, 1u64, 10u64, 8u64, 1u64, line, paint, true, true)
+    assert next == 4u64
+    assert terminal.cell_text(screen.grid, 2u64, 1u64) == "─"
+    assert terminal.cell_text(screen.grid, 2u64, 2u64) == "─"
+    assert terminal.cell_text(screen.grid, 2u64, 3u64) == "─"
+    // SGR 31 (red) carried across the wrap: the second row's cells hold it
+    let a: terminal.Style = terminal.cell_style(screen.grid, 2u64, 2u64)
+    assert a.fg is terminal.Color.Ansi { idx: 1u8 }
+}
+
+test "signal guard take answers a raised signal exactly once" {
+    provide { SigGuard } {
+        // the handler installed, a signal really raised to this process:
+        // take() must answer it once and only once (the atomic exchange's
+        // contract — a signal landing inside a take is the next take's)
+        assert SigGuard.install(std.os.SIGTERM) == 0i32
+        SigGuard.set_pgid(0i32)
+        assert SigGuard.raise_to_self(std.os.SIGTERM) == 0i32
+        assert SigGuard.take() == std.os.SIGTERM
+        assert SigGuard.take() == 0i32
+        assert SigGuard.install(std.os.SIGINT) == 0i32
+        assert SigGuard.raise_to_self(std.os.SIGTERM) == 0i32
+        assert SigGuard.raise_to_self(std.os.SIGINT) == 0i32
+        // two raised signals coalesce (the flag holds the latest)
+        let first: i32 = SigGuard.take()
+        let second: i32 = SigGuard.take()
+        assert (first == std.os.SIGTERM || first == std.os.SIGINT) && second == 0i32
+        assert SigGuard.restore(std.os.SIGTERM) == 0i32
+        assert SigGuard.restore(std.os.SIGINT) == 0i32
+    }
+}

@@ -12,7 +12,7 @@ bzf --filter 'sig' < lines.txt                # non-interactive
 
 ## Status
 
-Version 0.2.0, young. Built and measured on Linux x86-64 only, with Blood
+Version 0.3.0, young. Built and measured on Linux x86-64 only, with Blood
 0.0.28 (pre-alpha). Prebuilt binaries are published on
 [GitHub Releases](https://github.com/nasaomar165/bzf/releases) and require
 glibc 2.34+ and an x86-64-v3 CPU (AVX2).
@@ -55,7 +55,7 @@ Download the release archive and `SHA256SUMS.txt` from
 [GitHub Releases](https://github.com/nasaomar165/bzf/releases):
 
 ```sh
-ver=0.2.0
+ver=0.3.0
 base="https://github.com/nasaomar165/bzf/releases/download/v${ver}"
 archive="bzf-${ver}-linux-x86_64.tar.gz"
 
@@ -110,6 +110,8 @@ install -m 755 bzf ~/.local/bin/bzf
 | `--tac` | reverse input order (ties break to the later line) |
 | `--no-sort` | keep input order instead of ranking |
 | `--ansi` | read ANSI colors in the input: match and print the plain text, draw the input's colors |
+| `--preview CMD` | run `sh -c CMD` for the current line and show its output beside the list (placeholders: `{}` the quoted line, `{r}` raw, `{q}` the query, `{n}` the line number, `{+}` all marked lines; no placeholder passes CMD as is; the line's own bytes cross — a filename no UTF-8 decoder can carry arrives intact, never as `?`; the child gets `FZF_PREVIEW_COLUMNS`/`FZF_PREVIEW_LINES`, runs in its own process group, is debounced ~30 ms, and its output is capped at 512 KiB / 4000 lines) |
+| `--preview-window SPEC` | `:`-separated, any order: `right`/`left`/`up`/`down`, `N%` or `N` cells (default `right:50%`), `border`/`border-rounded`/`border-sharp`/`border-horizontal`/`noborder`, `wrap`/`nowrap`, `hidden`/`nohidden` |
 | `-h`, `--help` / `-v`, `--version` | help / version |
 
 **Search syntax:** `'word` exact, `^word` prefix, `word$` suffix, `!word`
@@ -119,19 +121,26 @@ negation; spaces separate terms; `\ ` is a literal space.
 Home/End/PageUp/PageDown jump; left/right or ctrl-b/f move the text cursor;
 ctrl-a/e jump to the text start/end; ctrl-u deletes to the text start; ctrl-k
 deletes to the end; ctrl-w deletes a word; ctrl-d deletes forward; backspace
-deletes backward; TAB marks; Enter accepts; Esc, ctrl-c, ctrl-g, ctrl-q abort.
+deletes backward. With `--preview`: shift/alt arrows scroll the preview a
+line, shift/alt page keys a page, ctrl-/ or alt-p hides or shows it. TAB
+marks; Enter accepts; Esc, ctrl-c, ctrl-g, ctrl-q abort (the preview child
+and its whole pipeline are killed instantly — `sleep 10` costs nothing).
+With `--preview`, SIGHUP/SIGINT/SIGQUIT/SIGTERM kill the preview child's
+whole group at once and exit `128 + signal` (129/130/131/143), the terminal
+restored.
 
 **Exit codes:** 0 selection or matches, 1 nothing, 2 usage or read error,
-130 aborted.
+130 aborted (128 + signal when a preview runs).
 
 ## Behavior notes
 
 - An empty query keeps input order.
-- On a single-core machine, Esc pressed right after Enter while ranking is
-  still running does not abort: the selection is printed.
-  `BLOOD_THREADS=2` avoids this.
 - Marked lines are printed in the order they were marked, including lines the
   current query hides.
+- ENTER/TAB typed while a rank is still running are held until its results
+  commit; a newer edit (or ESC) cancels them with the rank — a character
+  typed after ENTER safely withdraws it. This holds on one core too: the
+  ranking yields to the keyboard between chunks.
 - Input is shown while it is still arriving (`tail -f log | bzf` works).
 - Lines that are not valid UTF-8 are kept and printed byte for byte. For
   matching, each invalid byte counts as `?`.
@@ -139,11 +148,14 @@ deletes backward; TAB marks; Enter accepts; Esc, ctrl-c, ctrl-g, ctrl-q abort.
 - With `--ansi`, matching, highlighting and printing see the stripped plain
   text; the list is drawn in the input's own colors (OSC hyperlink bodies are
   dropped, the link text stays); `--color=bw` or `NO_COLOR` suppresses them.
+- The preview command is stopped, with its whole process group, as soon as its
+  output closes. A command that redirects its own output away and keeps
+  working does not finish.
 
 ## Not in bzf
 
-Preview windows, `--delimiter`/`--nth`, key bindings, multi-line items, shell
-integration, Windows support, and most other fzf options.
+`--delimiter`/`--nth`, key bindings, multi-line items, shell integration,
+Windows support, and most other fzf options.
 
 ## How it works
 
@@ -154,7 +166,7 @@ is immediate. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Testing
 
-`blood test` runs 131 tests. `bench/parity.py OLD NEW` compares two binaries
+`blood test` runs 162 tests. `bench/parity.py OLD NEW` compares two binaries
 through terminal scenarios and `--filter` output. Run both after changing the
 ranking engine or upgrading Blood (with `NO_COLOR` unset: `env -u NO_COLOR
 python3 bench/parity.py OLD NEW`).

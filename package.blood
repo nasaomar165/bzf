@@ -1,7 +1,10 @@
 Package {
     name: "bzf"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "bzf.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["bzf_sig_install", "bzf_sig_restore", "bzf_sig_set_pgid", "bzf_sig_take", "bzf_sig_raise", "bzf_sig_block", "bzf_sig_unblock"]
+        common: Link { c_sources: ["sigguard.c"] }
+    }
     deps: [Dep { name: "ansi", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }]
 }

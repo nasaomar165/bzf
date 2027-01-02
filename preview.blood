@@ -1,0 +1,761 @@
+namespace bzf
+
+// The preview window (--preview): spec parsing, the list/preview screen
+// split, placeholder expansion with safe shell quoting, and the debounce +
+// bounded-read runner state. The child process itself lives in
+// `run_interactive`'s mutex slot (an `Option<std.sys.ReadPipeChild>`):
+// spawned through `std.sys.spawn_stdout_raw` (a `RawCommand`, so the
+// command's bytes are the line's own bytes — filenames no decoder can carry
+// arrive intact) in its own process group with stderr merged into stdout,
+// polled with zero-timeout reads between keyboard waits, killed as a group
+// the moment the target changes or the session ends. Its process-group id
+// sits in the signal guard (sigguard.c): SIGHUP/SIGTERM/SIGINT/SIGQUIT kill
+// the group from an async-signal-safe handler, and the main loop exits
+// through its normal cleanup path with 128 + sig.
+
+/// Where the preview sits relative to the list.
+@derive(Copy)
+pub enum PreviewPos {
+    Right
+    Left
+    Up
+    Down
+}
+
+/// The preview's share of the split axis: a percentage or a fixed cell count.
+@derive(Copy)
+pub enum PreviewSize {
+    Percent { pct: u16 }
+    Cells { n: u16 }
+}
+
+/// One `--preview-window` spec.
+@derive(Copy)
+pub struct PreviewWindow {
+    pub pos: PreviewPos = .Right
+    pub size: PreviewSize = .Percent { pct: 50u16 }
+    pub border: BorderStyle = .Rounded
+    pub wrap: bool = false
+    pub hidden: bool = false
+}
+
+/// Parses a `:`-separated spec (`right:50%:wrap`, `down:40%:border-sharp`,
+/// `up:12:noborder:hidden`); parts may come in any order, and a later part
+/// wins over an earlier one (fzf's rule) — `left:down` is a down preview.
+pub fn parse_preview_window(spec: str) -> Result<PreviewWindow, str> {
+    let w: PreviewWindow = PreviewWindow {}
+    let parts: Vec<str> = spec.split(":")
+    for raw in parts.view_of() {
+        let p: str = raw.trim()
+        if p.is_empty() {
+            continue
+        }
+        if p == "right" || p == "left" || p == "up" || p == "down" {
+            w.pos = match p {
+                "right" => .Right
+                "left" => .Left
+                "up" => .Up
+                _ => .Down
+            }
+        } else if p == "wrap" {
+            w.wrap = true
+        } else if p == "nowrap" {
+            w.wrap = false
+        } else if p == "hidden" {
+            w.hidden = true
+        } else if p == "nohidden" {
+            w.hidden = false
+        } else if p == "border" || p == "border-rounded" {
+            w.border = .Rounded
+        } else if p == "border-sharp" {
+            w.border = .Sharp
+        } else if p == "border-horizontal" {
+            w.border = .Horizontal
+        } else if p == "noborder" || p == "border-none" {
+            w.border = .None
+        } else if p.ends_with("%") {
+            let num: str = p[0u64..p.len() - 1u64]
+            let n: u64 = std.num.parse_u64(num) catch {
+                std.Malformed { .. } => return .Err("bad --preview-window size: ${p}")
+                std.Overflow { .. } => return .Err("bad --preview-window size: ${p}")
+            }
+            if n == 0u64 || n > 100u64 {
+                return .Err("bad --preview-window percent: ${p}")
+            }
+            w.size = .Percent { pct: n.to_u16() }
+        } else {
+            let n: u64 = std.num.parse_u64(p) catch {
+                std.Malformed { .. } => return .Err("bad --preview-window part: ${p}")
+                std.Overflow { .. } => return .Err("bad --preview-window part: ${p}")
+            }
+            if n == 0u64 || n > 65535u64 {
+                return .Err("bad --preview-window size: ${p}")
+            }
+            w.size = .Cells { n: n.to_u16() }
+        }
+    }
+    .Ok(w)
+}
+
+/// The list/preview split of the work area. `show` is false when either side
+/// would be too small to draw (the preview hides for that frame instead of
+/// squeezing the list).
+@derive(Copy)
+pub struct PreviewLayout {
+    pub list: ui.tokens.Area
+    pub preview: ui.tokens.Area
+    pub show: bool
+}
+
+/// Splits the work area `(x, y, w, h)` along `pos` by `size`. The preview
+/// keeps at least 8 columns and 3 rows, the list at least 8 columns and 3
+/// rows; anything smaller hides the preview for the frame.
+pub fn split_preview_layout(x: u16, y: u16, w: u16, h: u16, pos: PreviewPos, size: PreviewSize) -> PreviewLayout {
+    let whole: ui.tokens.Area = ui.tokens.Area { x: x, y: y, w: w, h: h }
+    let vertical: bool = pos is .Up | .Down
+    let total: u16 = if vertical { h } else { w }
+    let want: u16 = match size {
+        .Percent { pct: p } => (total.to_u64() * p.to_u64() / 100u64).to_u16()
+        .Cells { n: c } => if c > total { total } else { c }
+    }
+    let min_p: u16 = if vertical { 3u16 } else { 8u16 }
+    let min_l: u16 = if vertical { 3u16 } else { 8u16 }
+    if want < min_p || total - want < min_l {
+        return PreviewLayout { list: whole, preview: whole, show: false }
+    }
+    let a: u16 = want
+    let b: u16 = total - want
+    match pos {
+        .Right => PreviewLayout {
+            list: ui.tokens.Area { x: x, y: y, w: b, h: h },
+            preview: ui.tokens.Area { x: x + b, y: y, w: a, h: h },
+            show: true,
+        }
+        .Left => PreviewLayout {
+            list: ui.tokens.Area { x: x + a, y: y, w: b, h: h },
+            preview: ui.tokens.Area { x: x, y: y, w: a, h: h },
+            show: true,
+        }
+        .Up => PreviewLayout {
+            list: ui.tokens.Area { x: x, y: y + a, w: w, h: b },
+            preview: ui.tokens.Area { x: x, y: y, w: w, h: a },
+            show: true,
+        }
+        .Down => PreviewLayout {
+            list: ui.tokens.Area { x: x, y: y, w: w, h: b },
+            preview: ui.tokens.Area { x: x, y: y + b, w: w, h: a },
+            show: true,
+        }
+    }
+}
+
+/// The preview's inner content area (inside its border): a full box costs a
+/// column on each side and a row top and bottom, a horizontal-only border
+/// just the two rows (no left or right sides), none of it.
+pub fn preview_inner(win: PreviewWindow, area: ui.tokens.Area) -> (u16, u16) {
+    if win.border is .None {
+        (area.w, area.h)
+    } else if win.border is .Horizontal {
+        if area.h >= 2u16 {
+            (area.w, area.h - 2u16)
+        } else {
+            (area.w, 0u16)
+        }
+    } else {
+        if area.w >= 2u16 && area.h >= 2u16 {
+            (area.w - 2u16, area.h - 2u16)
+        } else {
+            (0u16, 0u16)
+        }
+    }
+}
+
+/// POSIX single-quote wrapping on raw bytes: `'` becomes `'\''`, the whole
+/// value sits in `'...'` — spaces, `;`, `$()`, backticks never reach the
+/// shell as syntax, and bytes that are not UTF-8 pass through untouched.
+pub fn shell_quote_bytes(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('\'')
+    let n: u64 = v.len
+    let i: u64 = 0u64
+    let seg: u64 = 0u64
+    while i < n {
+        if v[i] == '\'' {
+            out.push_bytes(v[seg..i])
+            out.push('\'')
+            out.push('\\')
+            out.push('\'')
+            out.push('\'')
+            i += 1u64
+            seg = i
+        } else {
+            i += 1u64
+        }
+    }
+    out.push_bytes(v[seg..n])
+    out.push('\'')
+    out
+}
+
+/// POSIX single-quote wrapping (the `str` twin of [[shell_quote_bytes]]).
+priv fn shell_quote(v: str) -> str {
+    let q: Vec<u8> = shell_quote_bytes(v)
+    std.text.from_utf8_lossy(q.view_of())
+}
+
+/// Whether `t` contains `tok` (a placeholder like `{}`).
+fn has_tok(t: str, tok: str) -> bool {
+    t.contains(tok)
+}
+
+/// Expands the preview command template for one target, on raw bytes: the
+/// line may hold a filename no decoder can carry (`caf\xe9 \xff.txt`), and
+/// it must reach `sh -c` as those very bytes. No placeholder at all passes
+/// the command through unchanged (fzf's rule); `{}` `{r}` `{q}` `{n}` `{+}`
+/// are substituted — quoted except `{r}`, which the user asked for raw.
+/// One strict left-to-right pass over the template: what a placeholder
+/// expands to is final, so text coming from the line or the query (a `{q}`
+/// inside the line, a `println!("{}")` source line) is never re-scanned for
+/// placeholders and can never break out of its quotes.
+pub fn expand_preview_cmd_bytes(template: [u8], line: [u8], query: [u8], line_no: u64, marked_lines: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = template.len
+    let i: u64 = 0u64
+    let seg: u64 = 0u64
+    while i < n {
+        if template[i] != '{' {
+            i += 1u64
+            continue
+        }
+        if i + 1u64 < n && template[i + 1u64] == '}' {
+            // `{}`: the quoted line
+            if i > seg {
+                out.push_bytes(template[seg..i])
+            }
+            let q: Vec<u8> = shell_quote_bytes(line)
+            out.push_bytes(q.view_of())
+            i += 2u64
+            seg = i
+            continue
+        }
+        if i + 2u64 < n && template[i + 2u64] == '}' {
+            let kind: u8 = template[i + 1u64]
+            if kind == 'r' || kind == 'q' || kind == 'n' || kind == '+' {
+                if i > seg {
+                    out.push_bytes(template[seg..i])
+                }
+                if kind == 'r' {
+                    out.push_bytes(line)
+                } else if kind == 'q' {
+                    let q: Vec<u8> = shell_quote_bytes(query)
+                    out.push_bytes(q.view_of())
+                } else if kind == 'n' {
+                    let num: str = "${line_no}"
+                    let nb: [u8] = num
+                    out.push_bytes(nb)
+                } else {
+                    if marked_lines.len() > 0u64 {
+                        let k: u64 = 0u64
+                        while k < marked_lines.len() {
+                            if k > 0u64 {
+                                out.push(' ')
+                            }
+                            let q: Vec<u8> = shell_quote_bytes(marked_lines[k].view_of())
+                            out.push_bytes(q.view_of())
+                            k += 1u64
+                        }
+                    } else {
+                        let q: Vec<u8> = shell_quote_bytes(line)
+                        out.push_bytes(q.view_of())
+                    }
+                }
+                i += 3u64
+                seg = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if seg < n {
+        out.push_bytes(template[seg..n])
+    }
+    out
+}
+
+/// [[expand_preview_cmd_bytes]] for `str` inputs (all valid UTF-8, so the
+/// result is too): the interface the unit tests and any text-only caller
+/// use.
+priv fn expand_preview_cmd(template: str, line: str, query: str, line_no: u64, marked_lines: [str]) -> str {
+    let marks: Vec<Vec<u8>> = []
+    for l in marked_lines {
+        let lb: [u8] = l
+        let b: Vec<u8> = []
+        b.push_bytes(lb)
+        marks.push(b)
+    }
+    let tb: [u8] = template
+    let ln: [u8] = line
+    let qb: [u8] = query
+    let out: Vec<u8> = expand_preview_cmd_bytes(tb, ln, qb, line_no, marks.view_of())
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Output caps: `yes` or a 100 MB file must never grow the buffer.
+pub const PREVIEW_MAX_BYTES: u64 = 512u64 * 1024u64
+pub const PREVIEW_MAX_LINES: u64 = 4000u64
+/// The debounce window: a fast scroll spawns nothing until it rests.
+pub const PREVIEW_DEBOUNCE_NS: u64 = 30000000u64
+/// How often the main loop wakes to poll a running preview child.
+pub const PREVIEW_POLL_NS: u64 = 15000000u64
+
+/// The preview state the main loop owns (no child in here: the linear
+/// `ReadPipeChild` lives in the mutex slot, killed by a defer at scope exit).
+pub struct PreviewState {
+    pub on: bool
+    pub win: PreviewWindow
+    pub template: str
+    pub has_q: bool
+    pub has_plus: bool
+    /// The scheduled target (set on change, spent by the spawn). The line,
+    /// query and marks are raw bytes: a filename no decoder can carry
+    /// (`caf\xe9 \xff.txt`) must reach the command as those very bytes.
+    pub due_ns: u64
+    pub want_valid: bool
+    pub want_gid: u64
+    pub want_line: Vec<u8>
+    pub want_query: Vec<u8>
+    pub want_marks: Vec<Vec<u8>>
+    pub want_cols: u16
+    pub want_rows: u16
+    /// The finished output: lines of the target `done_gid`.
+    pub lines: Vec<str>
+    pub content_ready: bool
+    pub done_gid: u64
+    pub child_alive: bool
+    /// Set when the content changed in this tick (the frame drawn before
+    /// it is stale): one more poll round lets the loop redraw it.
+    pub content_dirty: bool = false
+}
+
+/// The state with `--preview` off: nothing allocated, nothing scheduled.
+pub fn preview_state_new(cli: Cli) -> PreviewState {
+    let base: PreviewState = PreviewState {
+        on: false,
+        win: cli.preview_window,
+        template: "",
+        has_q: false,
+        has_plus: false,
+        due_ns: 0u64,
+        want_valid: false,
+        want_gid: 0u64,
+        want_line: [],
+        want_query: [],
+        want_marks: [],
+        want_cols: 0u16,
+        want_rows: 0u16,
+        lines: [],
+        content_ready: false,
+        done_gid: std.u64.MAX,
+        child_alive: false,
+    }
+    match cli.preview {
+        .None => base
+        .Some(t) => PreviewState {
+            on: true,
+            template: t.clone(),
+            has_q: has_tok(t, "{q}"),
+            has_plus: has_tok(t, "{+}"),
+            ..base
+        }
+    }
+}
+
+/// One preview poll round: what happened to the running child.
+pub enum PreviewPoll {
+    Idle
+    Chunk { data: Vec<u8> }
+    Done
+}
+
+/// Splits finished preview bytes into drawable lines: tabs become four
+/// spaces first (whole buffer, so a tab inside a CSI sequence cannot shift
+/// its bytes), then lines break at `\n`, each keeps its ANSI codes, drops
+/// one trailing `\r`, and invalid UTF-8 shadows to `?`.
+pub fn preview_split_lines(data: [u8]) -> Vec<str> {
+    // tab expansion
+    let expanded: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = data.len
+    let i: u64 = 0u64
+    while i < n {
+        if data[i] == '\t' {
+            expanded.push_str("    ")
+        } else {
+            expanded.push_byte(data[i])
+        }
+        i += 1u64
+    }
+    let flat: [u8] = expanded.view_of()
+    let out: Vec<str> = []
+    let m: u64 = flat.len
+    let at: u64 = 0u64
+    while at < m {
+        // the line cap: stop splitting once enough lines are collected (one
+        // extra, since a trailing empty piece may yet be dropped below)
+        if out.len() >= PREVIEW_MAX_LINES + 1u64 {
+            break
+        }
+        let nl: u64 = std.bytes.find_byte(flat, at, m, '\n')
+        let end: u64 = if nl >= m { m } else { nl }
+        let mut_end: u64 = if end > at && flat[end - 1u64] == '\r' { end - 1u64 } else { end }
+        let shadow: Vec<u8> = shadow_bytes(flat[at..mut_end])
+        out.push(std.text.from_utf8_lossy(shadow.view_of()))
+        at = if nl >= m { m } else { nl + 1u64 }
+    }
+    // a trailing empty piece (the final newline) is not a line
+    if out.len() > 0u64 && out[out.len() - 1u64].is_empty() {
+        out.truncate(out.len() - 1u64)
+    }
+    if out.len() > PREVIEW_MAX_LINES {
+        out.truncate(PREVIEW_MAX_LINES)
+    }
+    out
+}
+
+/// Spawns `sh -c -- <expanded>` with the preview's environment: the current
+/// one plus `FZF_PREVIEW_COLUMNS`/`FZF_PREVIEW_LINES` of the inner area, so
+/// `bat`/`glow`/`ls` size themselves to the window. The child runs in its
+/// own process group with stderr merged into stdout and stdin at /dev/null;
+/// killing the group (abort) takes any pipeline with it.
+///
+/// The command crosses as raw bytes (`RawCommand`): a line holding bytes
+/// that are not UTF-8 reaches the shell as those very bytes, never as `?`.
+/// A `0x00` byte cannot be part of a C string and is dropped. The spawn is
+/// bracketed by the signal guard's block/unblock: a signal landing between
+/// the spawn and the pgid store would otherwise read a stale pgid and
+/// orphan the fresh child.
+pub fn preview_spawn(template: str, line: [u8], query: [u8], line_no: u64, marks: [Vec<u8>], cols: u16, rows: u16) -> Option<std.sys.ReadPipeChild> needs { SigGuard, std.sys.Process, std.sys.Env } {
+    let tb: [u8] = template
+    let expanded: Vec<u8> = expand_preview_cmd_bytes(tb, line, query, line_no, marks)
+    let cmd_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in expanded.view_of() {
+        if b != 0u8 {
+            cmd_bytes.push_byte(b)
+        }
+    }
+    let a0: std.bytes.Bytes = std.bytes.Bytes.new()
+    a0.push_str("/bin/sh")
+    let a1: std.bytes.Bytes = std.bytes.Bytes.new()
+    a1.push_str("-c")
+    let a2: std.bytes.Bytes = std.bytes.Bytes.new()
+    a2.push_str("--")
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(a0)
+    argv.push(a1)
+    argv.push(a2)
+    argv.push(cmd_bytes)
+    let rc: std.sys.RawCommand = std.sys.RawCommand.new(argv)
+    // the environment: the host's own entries minus any outer
+    // FZF_PREVIEW_COLUMNS/FZF_PREVIEW_LINES (stale values from an enclosing
+    // fzf/bzf must never shadow the window's real size — whatever the map's
+    // duplicate policy is, there are no duplicates), then ours last
+    let pairs: Vec<(str, str)> = []
+    for v in std.sys.Env.vars() {
+        if v.0 != "FZF_PREVIEW_COLUMNS" && v.0 != "FZF_PREVIEW_LINES" {
+            pairs.push((v.0.clone(), v.1.clone()))
+        }
+    }
+    pairs.push(("FZF_PREVIEW_COLUMNS", "${cols}"))
+    pairs.push(("FZF_PREVIEW_LINES", "${rows}"))
+    // a malformed pair (a NUL in some variable's text) must not strip the
+    // child's PATH: fall back to inheriting the host environment whole
+    match try std.sys.EnvMap.from(pairs.view_of()) {
+        .Ok(envm) => rc.env = .Some(envm)
+        .Err(_) => rc.env = .None
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Null,
+        // .Inherit is raw launches' placeholder for the owned capture pipe
+        stdout: .Inherit,
+        stderr: .MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    SigGuard.block()
+    match try std.sys.spawn_stdout_raw(rc, opts) {
+        .Ok(c) => {
+            // own_group: the child leads its own process group, so its pid
+            // is the pgid the signal handler kills
+            SigGuard.set_pgid(std.sys.ReadPipeChild.pid(c).to_i32())
+            SigGuard.unblock()
+            .Some(c)
+        }
+        .Err(_) => {
+            SigGuard.unblock()
+            .None
+        }
+    }
+}
+
+/// Whether two byte slices are equal.
+fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Whether two marked-line byte lists are equal (the debounce's change check).
+fn marks_eq(a: [Vec<u8>], b: [Vec<u8>]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if !bytes_eq(a[i].view_of(), b[i].view_of()) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Counts the newline bytes of a partial buffer (the line cap while reading).
+fn count_lines_buf(buf: [u8]) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < buf.len {
+        if buf[i] == '\n' {
+            n += 1u64
+        }
+        i += 1u64
+    }
+    n
+}
+
+/// Kills whatever child the slot holds (its whole process group), if any,
+/// and clears the signal guard's pgid under the signal block: the pgid is
+/// zeroed only after the real reap, with no window for a recycled pid.
+pub fn preview_kill(slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>>) -> () needs { SigGuard, std.sys.Process } {
+    slot.with { mut s: Option<std.sys.ReadPipeChild> =>
+        let old: Option<std.sys.ReadPipeChild> = move s
+        match old {
+            .Some(ch) => {
+                SigGuard.block()
+                std.sys.ReadPipeChild.abort(move ch)
+                SigGuard.set_pgid(0i32)
+                SigGuard.unblock()
+            }
+            .None => ()
+        }
+        s = .None
+    }
+}
+
+/// Places a freshly spawned child into the slot, killing whatever it held
+/// (the slot is empty by contract; this just keeps the checker's linear
+/// accounting honest).
+pub fn preview_slot_set(slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>>, move c: std.sys.ReadPipeChild) -> () needs { std.sys.Process } {
+    slot.with { mut s: Option<std.sys.ReadPipeChild> =>
+        let old: Option<std.sys.ReadPipeChild> = move s
+        match old {
+            .Some(prev) => std.sys.ReadPipeChild.abort(move prev)
+            .None => ()
+        }
+        s = .Some(move c)
+    }
+}
+
+/// One zero-timeout poll of the running child: a chunk of its output, the
+/// end of it (EOF or an error — the whole group is killed and reaped at
+/// once, so a child that closed its stdout but kept running can never
+/// freeze the UI), or nothing ready. A `TimedOut`/`WouldBlock` read keeps
+/// the child.
+pub fn preview_poll(slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>>) -> PreviewPoll needs { SigGuard, std.sys.Process } {
+    slot.with { mut s: Option<std.sys.ReadPipeChild> =>
+        let out: PreviewPoll = .Idle
+        let taken: Option<std.sys.ReadPipeChild> = move s
+        match taken {
+            .Some(ch) => {
+                let tmp: std.bytes.Bytes = std.bytes.Bytes.new()
+                let r: Result<u64, std.sys.IoError> = try std.sys.ReadPipeChild.read_within(mut ch, mut tmp, 0u64)
+                match r {
+                    .Ok(n) => {
+                        if n == 0u64 {
+                            // EOF on the pipe: all preview output is in and
+                            // nothing holds the write end — but the child may
+                            // STILL be running (it redirected its own stdout
+                            // away and kept going, or a backgrounded pipeline
+                            // member lingers in the group). A blocking
+                            // close()'s waitpid would freeze the UI (and with
+                            // it the guard's exit path) for as long as that
+                            // process lives. Kill the group and reap at once.
+                            SigGuard.block()
+                            std.sys.ReadPipeChild.abort(move ch)
+                            SigGuard.set_pgid(0i32)
+                            SigGuard.unblock()
+                            out = .Done
+                            s = .None
+                        } else {
+                            s = .Some(ch)
+                            out = .Chunk { data: std.bytes.Bytes.into_vec(move tmp) }
+                        }
+                    }
+                    .Err(e) => {
+                        if e.kind is std.sys.IoKind.TimedOut || e.kind is std.sys.IoKind.WouldBlock {
+                            s = .Some(ch)
+                        } else {
+                            SigGuard.block()
+                            std.sys.ReadPipeChild.abort(move ch)
+                            SigGuard.set_pgid(0i32)
+                            SigGuard.unblock()
+                            out = .Done
+                            s = .None
+                        }
+                    }
+                }
+            }
+            .None => s = .None
+        }
+        out
+    }
+}
+
+/// One round of preview bookkeeping on the UI thread: schedules a changed
+/// target (killing the old child at once), spawns it once the 30 ms
+/// debounce settles, polls a running child (bounded by the byte and line
+/// caps), and finishes its output into `pv.lines`. Returns true while a
+/// child runs or a spawn is due (the main loop keeps waking for it).
+pub fn preview_tick(mut pv: PreviewState, mut buf: std.bytes.Bytes, slot: std.sync.Mutex<Option<std.sys.ReadPipeChild>>, target: Option<(u64, Vec<u8>)>, query: [u8], marks: Vec<Vec<u8>>, inner: (u16, u16), mut st: State) -> bool needs { SigGuard, std.sys.Process, std.sys.Env } {
+    if !pv.on {
+        return false
+    }
+    pv.content_dirty = false
+    let no_room: bool = inner.0 == 0u16 || inner.1 == 0u16
+    match target {
+        .None => {
+            // an empty list (or no room to draw): no target, kill at once
+            if pv.want_valid || pv.child_alive || pv.due_ns != 0u64 || pv.lines.len() > 0u64 {
+                pv.want_valid = false
+                pv.due_ns = 0u64
+                if pv.child_alive {
+                    preview_kill(slot)
+                    pv.child_alive = false
+                }
+                pv.lines = []
+                pv.content_ready = false
+                buf.clear()
+                st.preview_scroll = 0u64
+                pv.content_dirty = true
+            }
+            return pv.content_dirty
+        }
+        .Some((gid, line)) => {
+            if no_room {
+                // the window cannot draw this frame (hidden, or no room):
+                // hold the target, kill the child, cancel the pending spawn.
+                // And when anything was in flight or the content never
+                // finished, forget the target too — the first frame back
+                // with room re-runs the command instead of showing the
+                // corpse of the killed run forever
+                let in_flight: bool = pv.child_alive || !pv.content_ready || pv.due_ns != 0u64
+                if pv.child_alive {
+                    preview_kill(slot)
+                    pv.child_alive = false
+                }
+                if in_flight {
+                    pv.want_valid = false
+                }
+                pv.due_ns = 0u64
+                return false
+            }
+            let q_changed: bool = pv.has_q && !bytes_eq(pv.want_query.view_of(), query)
+            let m_changed: bool = pv.has_plus && !marks_eq(pv.want_marks.view_of(), marks.view_of())
+            let size_changed: bool = pv.want_cols != inner.0 || pv.want_rows != inner.1
+            if !pv.want_valid || gid != pv.want_gid || q_changed || m_changed || size_changed {
+                // a new target: the old child dies now, the new spawn waits
+                // out the debounce (a fast scroll spawns nothing)
+                if pv.child_alive {
+                    preview_kill(slot)
+                    pv.child_alive = false
+                }
+                pv.want_valid = true
+                pv.want_gid = gid
+                pv.want_line = line.clone()
+                if pv.has_q {
+                    let wq: Vec<u8> = []
+                    wq.push_bytes(query)
+                    pv.want_query = wq
+                }
+                if pv.has_plus {
+                    pv.want_marks = marks.clone()
+                }
+                pv.want_cols = inner.0
+                pv.want_rows = inner.1
+                pv.due_ns = std.perf.now_ns() + PREVIEW_DEBOUNCE_NS
+            }
+        }
+    }
+    if pv.due_ns != 0u64 && std.perf.now_ns() >= pv.due_ns {
+        pv.due_ns = 0u64
+        buf.clear()
+        pv.lines = []
+        pv.content_ready = false
+        pv.content_dirty = true
+        match preview_spawn(pv.template, pv.want_line.view_of(), pv.want_query.view_of(), pv.want_gid, pv.want_marks.view_of(), pv.want_cols, pv.want_rows) {
+            .Some(c) => {
+                preview_slot_set(slot, c)
+                pv.child_alive = true
+            }
+            .None => {
+                let msg: Vec<str> = []
+                msg.push("bzf: preview command failed to start")
+                pv.lines = msg
+                pv.content_ready = true
+                pv.content_dirty = true
+                if pv.done_gid != pv.want_gid {
+                    st.preview_scroll = 0u64
+                }
+                pv.done_gid = pv.want_gid
+            }
+        }
+    }
+    if pv.child_alive {
+        match preview_poll(slot) {
+.Idle => ()
+            .Chunk { data: d } => {
+                buf.push_bytes(d.view_of())
+                if buf.len() >= PREVIEW_MAX_BYTES || count_lines_buf(buf.view_of()) >= PREVIEW_MAX_LINES {
+                    // the cap: stop reading, kill the group, keep what came
+                    preview_kill(slot)
+                    pv.child_alive = false
+                    pv.lines = preview_split_lines(buf.view_of())
+                    pv.content_ready = true
+                    pv.content_dirty = true
+                    if pv.done_gid != pv.want_gid {
+                        st.preview_scroll = 0u64
+                    }
+                    pv.done_gid = pv.want_gid
+                }
+            }
+            .Done => {
+                pv.child_alive = false
+                pv.lines = preview_split_lines(buf.view_of())
+                pv.content_ready = true
+                pv.content_dirty = true
+                if pv.done_gid != pv.want_gid {
+                    st.preview_scroll = 0u64
+                }
+                pv.done_gid = pv.want_gid
+            }
+        }
+    }
+    pv.child_alive || pv.due_ns != 0u64 || pv.content_dirty
+}

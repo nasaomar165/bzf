@@ -1,9 +1,9 @@
 namespace bzf
 
-pub const VERSION: str = "bzf 0.2.0\n"
+pub const VERSION: str = "bzf 0.3.0\n"
 
 const HELP: str = """
-bzf 0.2.0 - a fuzzy finder (Blood port of the fzf core)
+bzf 0.3.0 - a fuzzy finder (Blood port of the fzf core)
 
 usage: bzf [options]
 
@@ -36,6 +36,15 @@ options:
   --no-sort          keep input order instead of ranking (much faster merge)
   --ansi             read ANSI color codes in the input: match and print the
                      plain text, draw the line in its input colors
+  --preview CMD      run CMD for the current line and show its output in a
+                     preview window (sh -c; placeholders: {} the quoted
+                     line, {r} raw, {q} the query, {n} the line number,
+                     {+} all marked lines; no placeholder passes CMD as is)
+  --preview-window SPEC
+                     position:size:extras, any order, : separated —
+                     right|left|up|down, N% or N cells (default right:50%),
+                     border|border-rounded|border-sharp|border-horizontal|
+                     noborder, wrap|nowrap, hidden|nohidden
   -h, --help         this help
   -v, --version      version
 
@@ -47,21 +56,23 @@ arrows / ctrl-p / ctrl-n / ctrl-j move; HOME/END jump; PAGE_UP/PAGE_DOWN page;
 left/right and ctrl-b/ctrl-f move the text cursor; ctrl-a/ctrl-e jump to the
 text cursor's line start/end; ctrl-u deletes to line start; ctrl-k deletes to
 line end; ctrl-w deletes a word; ctrl-d deletes forward; backspace deletes
-backward. TAB marks (with -m); unmarking
+backward. shift/alt arrows and page keys scroll the preview window; ctrl-/
+or alt-p hides or shows it. TAB marks (with -m); unmarking
 and re-marking moves a mark to the end. ENTER prints all marks in mark order
 (including lines hidden by the query), or the current line, and exits 1 if
 nothing is selected and there is no match. ESC / ctrl-g / ctrl-c / ctrl-q abort
 (exit 130). Cursor and scroll position are constrained before every draw.
 
 exit codes: 0 selection/matches; 1 no match or nothing selected; 2 usage error
-or stdin read error; 130 abort.
+or stdin read error; 130 abort. With --preview, SIGHUP/SIGINT/SIGQUIT/SIGTERM
+kill the preview child at once and exit 128 + signal.
 
 search terms: 'word (exact), ^word (prefix), word$ (suffix), !word (negate);
 a space separates terms; a backslash escapes a space inside a term.
 """
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, SigGuard, std.tasks.PoolTasks } {
         let args: Vec<str> = std.os.args()
         let cli: Cli = parse_cli(args.view_of())
         if cli.help {

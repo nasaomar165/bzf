@@ -41,12 +41,15 @@ def corpora():
     return c
 
 
-def run(binary, args, corpus, script, settle_s=0.6):
+def run(binary, args, corpus, script, settle_s=0.6, hold_eof=False):
     """Returns (rc, printed, settled_screen_rows). The settled screen is the
     rendered state just before the script's last step (the selection or abort
-    key); `printed` is what the tool wrote after leaving the alternate screen."""
+    key); `printed` is what the tool wrote after leaving the alternate screen.
+    With `hold_eof` the corpus pipe's end of input is the harness's to
+    release, after the screen settled: an at-EOF decision (--exit-0) then
+    always sees a drawn UI, never a race between EOF and the first draws."""
     tool = b.Bzf("bzf", binary, args)
-    s = b.Session(tool, corpus, 0)
+    s = b.Session(tool, corpus, 0, None, hold_eof)
     for step in script[:-1]:
         if isinstance(step, float):
             time.sleep(step)
@@ -58,6 +61,8 @@ def run(binary, args, corpus, script, settle_s=0.6):
     time.sleep(settle_s)
     while s.pump(0.1):
         pass
+    if hold_eof:
+        s.release_eof()
     screen = [r.rstrip() for r in s.screen.display]
     last = script[-1]
     if isinstance(last, float):
@@ -106,8 +111,8 @@ SCENARIOS = [
     ("crlf corpus", [], "crlf", [b"alpha", 0.3, b"\r"]),
     ("invalid utf-8 corpus ENTER", [], "bad", [b"line", 0.3, b"\r"]),
     ("empty corpus ENTER exits 1", [], "empty", [b"\r"]),
-    ("exit-0 no match", ["-0", "-q", "zzz"], "words20k", [1.0]),
-    ("exit-0 with match stays up", ["-0", "-q", "lima"], "words20k", [0.5, b"\r"]),
+    ("exit-0 no match", ["-0", "-q", "zzz"], "words20k", [1.0], True),
+    ("exit-0 with match stays up", ["-0", "-q", "lima"], "words20k", [0.5, b"\r"], True),
     ("select-1 two matches opens UI", ["-1", "-q", "lima echo"], "words20k", [0.5, b"\r"]),
     ("cache: narrow query, backspaces, ENTER", [], "words1m", [b"leaeera", 0.3, b"\x7f\x7f", 0.3, b"\x7f", 0.3, b"xy", 0.3, b"\r"]),
     ("cache: several terms with negation", [], "words1m", [b"lima echo !z", 0.3, b"\r"]),
@@ -212,9 +217,11 @@ def main():
     c = corpora()
     ok = filter_parity(old, new, c)
     print("\n%-44s %-8s %-8s %s" % ("scenario", "old rc", "new rc", "same selection / same settled screen"))
-    for name, args, corpus, script in SCENARIOS:
-        a = run(old, args, c[corpus], script)
-        r = run(new, args, c[corpus], script)
+    for entry in SCENARIOS:
+        name, args, corpus, script = entry[0], entry[1], entry[2], entry[3]
+        hold = entry[4] if len(entry) > 4 else False
+        a = run(old, args, c[corpus], script, hold_eof=hold)
+        r = run(new, args, c[corpus], script, hold_eof=hold)
         same = a[0] == r[0] and a[1] == r[1] and a[2] == r[2]
         ok = ok and same
         print("%-44s %-8s %-8s %s%s" % (name, a[0], r[0], "PASS" if same else "FAIL",

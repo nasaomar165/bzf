@@ -43,6 +43,8 @@ struct Cli {
     pub tac: bool = false
     pub no_sort: bool = false
     pub ansi: bool = false
+    pub preview: Option<str> = .None
+    pub preview_window: PreviewWindow = PreviewWindow {}
 }
 
 /// One highlighted byte span `[from, to)` inside a line, on UTF-8 char boundaries.
@@ -189,6 +191,31 @@ pub fn parse_cli(args: [str]) -> Cli {
             i += 1u64
         } else if a == "--ansi" {
             c.ansi = true
+            i += 1u64
+        } else if a == "--preview" {
+            match value_arg(args, i) {
+                .Some(v) => { c.preview = .Some(v); i += 2u64 }
+                .None => { c.bad = .Some("missing value after --preview"); i = n }
+            }
+        } else if a.starts_with("--preview=") {
+            c.preview = .Some(after_eq(a, "--preview"))
+            i += 1u64
+        } else if a == "--preview-window" {
+            match value_arg(args, i) {
+                .Some(v) => {
+                    match parse_preview_window(v) {
+                        .Ok(w) => { c.preview_window = w; i += 2u64 }
+                        .Err(msg) => { c.bad = .Some(msg); i = n }
+                    }
+                }
+                .None => { c.bad = .Some("missing value after --preview-window"); i = n }
+            }
+        } else if a.starts_with("--preview-window=") {
+            let v: str = after_eq(a, "--preview-window")
+            match parse_preview_window(v) {
+                .Ok(w) => { c.preview_window = w }
+                .Err(msg) => { c.bad = .Some(msg) }
+            }
             i += 1u64
         } else if a == "--tac" {
             c.tac = true
@@ -587,35 +614,43 @@ pub fn feed_eof(mut lines: Lines) -> u64 {
 /// (shadowed too when invalid, byte-length-preserving, so the draw-time walk
 /// stays aligned with the plain text: the plain IS this walk's output).
 priv fn seal_line_ansi(mut lines: Lines, start: u64, nl: u64) {
+    // the trailing '\r' stays IN the stored bytes (the plain path keeps it
+    // too): `line_view`, `line_ansi_view` and `line_ansi_staging_str` each
+    // strip exactly one at read time, so a raw '\r\r\n' line keeps one
+    // '\r' — stripping here as well would drop both. `end` bounds only the
+    // override copy and the UTF-8 probe, matching `seal_line`.
     let end: u64 = nl
     if end > start && lines.staging_raw.byte(end - 1u64) == '\r' {
         end -= 1u64
     }
-    let raw_line: [u8] = lines.staging_raw.view_range(start, end)
-    let ctrl: bool = has_ansi(raw_line)
+    let raw_full: [u8] = lines.staging_raw.view_range(start, nl)
+    let raw_trim: [u8] = lines.staging_raw.view_range(start, end)
+    let ctrl: bool = has_ansi(raw_full)
     let plain_from: u64 = lines.staging.len()
     lines.staging_ansi_offsets.push(lines.staging_ansi.len().to_u32())
     if ctrl {
-        if (try std.bytes.validate_utf8(raw_line)).is_ok() {
-            lines.staging_ansi.push_bytes(raw_line)
-            strip_into(raw_line, mut lines.staging)
+        if (try std.bytes.validate_utf8(raw_full)).is_ok() {
+            lines.staging_ansi.push_bytes(raw_full)
+            strip_into(raw_full, mut lines.staging)
         } else {
             // the stored raw is the shadow (length-preserving); the plain is
             // the walk of that same shadow, and the override keeps the
             // stripped ORIGINAL bytes for byte-exact printing
-            let shadow: Vec<u8> = shadow_bytes(raw_line)
+            let shadow: Vec<u8> = shadow_bytes(raw_full)
             lines.staging_ansi.push_bytes(shadow.view_of())
             strip_into(shadow.view_of(), mut lines.staging)
-            let orig: Vec<u8> = strip_to_vec(raw_line)
+            let orig: Vec<u8> = strip_to_vec(raw_trim)
             if !((try std.bytes.validate_utf8(orig.view_of())).is_ok()) {
                 lines.overrides.insert(lines.sealed.to_u32(), orig)
             }
         }
     } else {
-        lines.staging.push_bytes(raw_line)
+        lines.staging.push_bytes(raw_full)
     }
     lines.staging.push_byte('\n')
-    let plain_line: [u8] = lines.staging.view_range(plain_from, lines.staging.len() - 1u64)
+    let plain_end: u64 = lines.staging.len() - 1u64
+    let plain_trim_to: u64 = if plain_end > plain_from && lines.staging.byte(plain_end - 1u64) == '\r' { plain_end - 1u64 } else { plain_end }
+    let plain_line: [u8] = lines.staging.view_range(plain_from, plain_trim_to)
     if !((try std.bytes.validate_utf8(plain_line)).is_ok()) {
         // byte-exact printing later: the line's original bytes
         lines.overrides.insert(lines.sealed.to_u32(), plain_line.to_vec())
