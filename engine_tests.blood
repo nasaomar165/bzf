@@ -76,10 +76,71 @@ test "highlight spots mark matched bytes" {
     assert spots[1u64] == 2u64
 }
 
-test "highlight spots skip prefixed terms" {
+test "highlight spots mark anchored and negated terms" {
+    // 'ab highlights [2,4) and ^cd [0,2); a negated term is never highlighted
     let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
-    let spots: Vec<u64> = highlight_spots(mut m, "'ab ^cd", "abcd")
-    assert spots.len() == 0u64
+    let spots: Vec<u64> = highlight_spots(mut m, "'ab ^cd !cdab", "cdab")
+    assert spots.len() == 4u64
+    assert spots[0u64] == 0u64
+    assert spots[1u64] == 1u64
+    assert spots[2u64] == 2u64
+    assert spots[3u64] == 3u64
+}
+
+test "highlight spots anchor after leading whitespace trim" {
+    // ^ab on a line with leading spaces: the prefix is anchored on the
+    // trimmed slice, and the highlighted bytes keep their true offsets
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "^ab", "  abcd")
+    assert spots.len() == 2u64
+    assert spots[0u64] == 2u64
+    assert spots[1u64] == 3u64
+}
+
+test "highlight spots suffix before trailing whitespace trim" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "cd$", "abcd  ")
+    assert spots.len() == 2u64
+    assert spots[0u64] == 2u64
+    assert spots[1u64] == 3u64
+}
+
+test "highlight spots exact term finds substring" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "'bc", "abcd")
+    assert spots.len() == 2u64
+    assert spots[0u64] == 1u64
+    assert spots[1u64] == 2u64
+}
+
+test "highlight spots boundary term needs word boundary" {
+    // 'bc' is a word-boundary match only when surrounded by non-word chars
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots_hit: Vec<u64> = highlight_spots(mut m, "'bc'", "a bc d")
+    assert spots_hit.len() == 2u64
+    assert spots_hit[0u64] == 2u64
+    assert spots_hit[1u64] == 3u64
+    let spots_miss: Vec<u64> = highlight_spots(mut m, "'bc'", "abcd")
+    assert spots_miss.len() == 0u64
+}
+
+test "highlight spots escaped space term matches decoded text" {
+    // a\ b decodes to the literal "a b" and highlights as a fuzzy term:
+    // a at 1, the space at 2, b at 4
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "a\\ b", "xa yb")
+    assert spots.len() == 3u64
+    assert spots[0u64] == 1u64
+    assert spots[1u64] == 2u64
+    assert spots[2u64] == 4u64
+}
+
+test "highlight spots whole term spans the trimmed line" {
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots(mut m, "^ab$", " ab ")
+    assert spots.len() == 2u64
+    assert spots[0u64] == 1u64
+    assert spots[1u64] == 2u64
 }
 
 test "highlight runs merge adjacent chars and keep char boundaries" {
@@ -107,6 +168,164 @@ test "drop last char edits" {
     assert drop_last_char("ö") == ""
     assert drop_last_char("aö") == "a"
     assert drop_last_char("مرحبا مرحبا") == "مرحبا مرحب"
+}
+
+test "cursor moves over UTF-8 scalars" {
+    // "مرحبا world": م=0..2, ر=2..4, ح=4..6, ب=6..8, ا=8..10, ' '=10, w=11
+    let q: str = "مرحبا world"
+    assert cursor_left(q, 0u64) == 0u64
+    assert cursor_left(q, 2u64) == 0u64
+    assert cursor_left(q, 11u64) == 10u64
+    assert cursor_left(q, 12u64) == 11u64
+    assert cursor_right(q, 0u64) == 2u64
+    assert cursor_right(q, 10u64) == 11u64
+    assert cursor_right(q, q.len()) == q.len()
+    // the cursor always lands on a char boundary
+    let at: u64 = cursor_left(q, q.len())
+    assert q.is_char_boundary(at)
+}
+
+test "insert scalar at cursor" {
+    let t_a_ac: (str, u64) = insert_scalar_at("ab", 0u64, 'x')
+    let a: str = t_a_ac.0
+    let ac: u64 = t_a_ac.1
+    assert a == "xab"
+    assert ac == 1u64
+    let t_b_bc: (str, u64) = insert_scalar_at("ab", 2u64, 'x')
+    let b: str = t_b_bc.0
+    let bc: u64 = t_b_bc.1
+    assert b == "abx"
+    assert bc == 3u64
+    // inserting an Arabic scalar between م and ر of مرحبا
+    let t_c_cc: (str, u64) = insert_scalar_at("مرحبا", 2u64, 'ا')
+    let c: str = t_c_cc.0
+    let cc: u64 = t_c_cc.1
+    assert c == "مارحبا"
+    assert cc == 4u64
+    assert c.is_char_boundary(cc)
+}
+
+test "delete before and at cursor" {
+    let t_a_ac: (str, u64) = delete_before_cursor("abc", 0u64)
+    let a: str = t_a_ac.0
+    let ac: u64 = t_a_ac.1
+    assert a == "abc"
+    assert ac == 0u64
+    let t_b_bc: (str, u64) = delete_before_cursor("abc", 3u64)
+    let b: str = t_b_bc.0
+    let bc: u64 = t_b_bc.1
+    assert b == "ab"
+    assert bc == 2u64
+    let t_c_cc: (str, u64) = delete_before_cursor("مرحبا", 4u64)
+    let c: str = t_c_cc.0
+    let cc: u64 = t_c_cc.1
+    assert c == "محبا"
+    assert cc == 2u64
+    let d: str = delete_at_cursor("abc", 0u64)
+    assert d == "bc"
+    let e: str = delete_at_cursor("abc", 3u64)
+    assert e == "abc"
+    let f: str = delete_at_cursor("مرحبا", 4u64)
+    assert f == "مربا"
+}
+
+test "delete word before cursor" {
+    // "مرحبا world": مرحبا occupies bytes 0..10, ' ' at 10, w at 11
+    let t_a_ac: (str, u64) = delete_word_before_cursor("مرحبا world", 11u64)
+    let a: str = t_a_ac.0
+    let ac: u64 = t_a_ac.1
+    assert a == "world"
+    assert ac == 0u64
+    // the cursor after مرح (bytes 0..6): the word before it is dropped
+    let t_b_bc: (str, u64) = delete_word_before_cursor("مرحبا world", 6u64)
+    let b: str = t_b_bc.0
+    let bc: u64 = t_b_bc.1
+    assert b == "با world"
+    assert bc == 0u64
+    let t_c_cc: (str, u64) = delete_word_before_cursor("abc", 0u64)
+    let c: str = t_c_cc.0
+    let cc: u64 = t_c_cc.1
+    assert c == "abc"
+    assert cc == 0u64
+    // trailing whitespace is dropped with the word
+    let t_d_dc: (str, u64) = delete_word_before_cursor("ab  ", 4u64)
+    let d: str = t_d_dc.0
+    let dc: u64 = t_d_dc.1
+    assert d == ""
+    assert dc == 0u64
+}
+
+test "handle key edits with a real cursor" {
+    let cli: Cli = Cli {}
+    let st: State = ui_test_state([])
+    st.cursor = st.query.len()
+    // type "hi", step left, type "o" -> "hoi"
+    handle_key(mut st, 'h', 0u8, cli)
+    handle_key(mut st, 'i', 0u8, cli)
+    assert st.query == "hi"
+    assert st.cursor == 2u64
+    handle_key(mut st, terminal.KEY_LEFT, 0u8, cli)
+    assert st.cursor == 1u64
+    handle_key(mut st, 'o', 0u8, cli)
+    assert st.query == "hoi"
+    assert st.cursor == 2u64
+    // ctrl-a jumps to start, ctrl-e to end
+    handle_key(mut st, 'a', terminal.MOD_CTRL, cli)
+    assert st.cursor == 0u64
+    handle_key(mut st, 'e', terminal.MOD_CTRL, cli)
+    assert st.cursor == st.query.len()
+    // backspace at start is a no-op; delete at end is a no-op
+    handle_key(mut st, 'a', terminal.MOD_CTRL, cli)
+    handle_key(mut st, terminal.KEY_BACKSPACE, 0u8, cli)
+    assert st.query == "hoi"
+    handle_key(mut st, 'e', terminal.MOD_CTRL, cli)
+    handle_key(mut st, terminal.KEY_DELETE, 0u8, cli)
+    assert st.query == "hoi"
+    // ctrl-d deletes the scalar at the cursor
+    handle_key(mut st, 'a', terminal.MOD_CTRL, cli)
+    handle_key(mut st, 'd', terminal.MOD_CTRL, cli)
+    assert st.query == "oi"
+    assert st.cursor == 0u64
+    // ctrl-b/ctrl-f step one scalar
+    handle_key(mut st, 'f', terminal.MOD_CTRL, cli)
+    assert st.cursor == 1u64
+    handle_key(mut st, 'b', terminal.MOD_CTRL, cli)
+    assert st.cursor == 0u64
+    // ctrl-k kills from the cursor to the end
+    handle_key(mut st, 'f', terminal.MOD_CTRL, cli)
+    handle_key(mut st, 'k', terminal.MOD_CTRL, cli)
+    assert st.query == "o"
+    assert st.cursor == 1u64
+    // ctrl-u kills from the start to the cursor (all of it at the end)
+    handle_key(mut st, 'e', terminal.MOD_CTRL, cli)
+    handle_key(mut st, 'u', terminal.MOD_CTRL, cli)
+    assert st.query == ""
+    assert st.cursor == 0u64
+    assert st.dirty
+}
+
+test "handle key edits Arabic text with a whole-scalar cursor" {
+    let cli: Cli = Cli {}
+    let st: State = ui_test_state([])
+    st.cursor = st.query.len()
+    // typing two Arabic scalars then backspacing removes exactly one
+    handle_key(mut st, 'م', 0u8, cli)
+    handle_key(mut st, 'ر', 0u8, cli)
+    assert st.query == "مر"
+    assert st.cursor == 4u64
+    handle_key(mut st, terminal.KEY_BACKSPACE, 0u8, cli)
+    assert st.query == "م"
+    assert st.cursor == 2u64
+    assert st.query.is_char_boundary(st.cursor)
+    // ctrl-w with the cursor mid-word drops the whole word before it
+    handle_key(mut st, 'ر', 0u8, cli)
+    handle_key(mut st, 'ح', 0u8, cli)
+    handle_key(mut st, terminal.KEY_LEFT, 0u8, cli)
+    handle_key(mut st, terminal.KEY_LEFT, 0u8, cli)
+    assert st.cursor == 2u64
+    handle_key(mut st, 'w', terminal.MOD_CTRL, cli)
+    assert st.query == "رح"
+    assert st.cursor == 0u64
 }
 
 test "drop last word edits" {
@@ -167,6 +386,112 @@ test "cli parse missing value" {
     assert cli.bad is .Some(_)
 }
 
+test "apply color spec parses presets and overrides" {
+    let t: Theme = theme_default()
+    match apply_color_spec(mut t, "dark,hl:#ffaf00,bg+:237") {
+        .Ok(_) => ()
+        .Err(msg) => { assert false }
+    }
+    assert t.hl is .Rgb { r: 0xffu8, g: 0xafu8, b: 0x00u8 }
+    assert t.bg_cur is .Ansi256 { idx: 237u8 }
+    // the dark preset filled the untouched slots
+    assert t.pointer is .Ansi256 { idx: 161u8 }
+    assert t.info is .Ansi256 { idx: 144u8 }
+    assert !t.bw
+}
+
+test "apply color spec rejects bad input" {
+    let t: Theme = theme_default()
+    match apply_color_spec(mut t, "hl:notacolor") {
+        .Ok(_) => { assert false }
+        .Err(msg) => { assert true }
+    }
+    let t2: Theme = theme_default()
+    match apply_color_spec(mut t2, "nosuchscheme") {
+        .Ok(_) => { assert false }
+        .Err(msg) => { assert true }
+    }
+    let t3: Theme = theme_default()
+    match apply_color_spec(mut t3, "nosuchkey:red") {
+        .Ok(_) => { assert false }
+        .Err(msg) => { assert true }
+    }
+}
+
+test "apply color spec bw disables colors" {
+    let t: Theme = theme_default()
+    match apply_color_spec(mut t, "bw") {
+        .Ok(_) => ()
+        .Err(msg) => { assert false }
+    }
+    assert t.bw
+    assert t.hl is .Default
+    assert t.prompt is .Default
+    assert t.pointer is .Default
+}
+
+test "apply color spec parses named and numeric colors" {
+    let t: Theme = theme_default()
+    match apply_color_spec(mut t, "prompt:red,marker:2,header:cyan,pointer:#101010,query:-1") {
+        .Ok(_) => ()
+        .Err(msg) => { assert false }
+    }
+    assert t.prompt is .Ansi16 { idx: 1u8 }
+    assert t.marker is .Ansi256 { idx: 2u8 }
+    assert t.header is .Ansi16 { idx: 6u8 }
+    assert t.pointer is .Rgb { r: 0x10u8, g: 0x10u8, b: 0x10u8 }
+    assert t.query is .Default
+}
+
+test "apply color spec hl attribute suffix" {
+    let t: Theme = theme_default()
+    match apply_color_spec(mut t, "hl:yellow:underline,hl+:green:none") {
+        .Ok(_) => ()
+        .Err(msg) => { assert false }
+    }
+    assert t.hl is .Ansi16 { idx: 3u8 }
+    assert t.hl_attr == terminal.ATTR_UNDERLINE
+    assert t.hl_cur is .Ansi16 { idx: 2u8 }
+    assert t.hl_cur_attr == terminal.ATTR_NONE
+}
+
+test "theme from cli applies specs and no color env" {
+    let v: Vec<str> = []
+    v.push("--color")
+    v.push("hl:blue")
+    v.push("--color=pointer:green")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.color.len() == 2u64
+    let t: Theme = theme_from_cli(cli, false)
+    assert t.hl is .Ansi16 { idx: 4u8 }
+    assert t.pointer is .Ansi16 { idx: 2u8 }
+    // NO_COLOR without an explicit --color switches to black and white
+    let plain: Cli = Cli {}
+    let bw: Theme = theme_from_cli(plain, true)
+    assert bw.bw
+    assert bw.hl is .Default
+    // an explicit --color beats NO_COLOR
+    let keep: Theme = theme_from_cli(cli, true)
+    assert !keep.bw
+}
+
+test "cli parse color flag validation" {
+    let v: Vec<str> = []
+    v.push("--color")
+    v.push("hl:magenta")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.bad is .None
+    assert cli.color.len() == 1u64
+    let bad: Vec<str> = []
+    bad.push("--color=hl:300")
+    let cli2: Cli = parse_cli(argv_of(bad))
+    assert cli2.bad is .Some(_)
+    let missing: Vec<str> = []
+    missing.push("--color")
+    let cli3: Cli = parse_cli(argv_of(missing))
+    assert cli3.bad is .Some(_)
+}
+
 fn ui_test_state(ids_v: Vec<u64>) -> State {
     let ids: Vec<u32> = []
     for i in ids_v.view_of() {
@@ -207,6 +532,8 @@ test "enter outputs all marked lines in mark order even when hidden" {
     handle_key(mut st, terminal.KEY_TAB, 0u8, cli)
 
     st.query = "zero"
+
+    st.cursor = st.query.len()
     st.list = MatchList.Ranked { ids: ranked_ids(mut m, st.query, lines, false) }
     st.pos = 0u64
     handle_key(mut st, terminal.KEY_ENTER, 0u8, cli)
@@ -325,7 +652,7 @@ layer ReadFailStdio: std.sys.Stdio needs { std.sys.Stdio } {
 
 test "stdin read error exits two instead of no match" {
     provide { std.sys.Stdio.Capture, ReadFailStdio } {
-        let loaded: Result<Lines, u8> = stdin_lines_from_stdin()
+        let loaded: Result<Lines, u8> = stdin_lines_from_stdin(false)
         let code: u8 = match loaded {
             .Ok(_) => 0u8
             .Err(c) => c
@@ -351,7 +678,7 @@ test "stdin invalid utf-8 keeps every line" {
         v.push(0xffu8)
         v.push_bytes(std.bytes.of_str("line\nthird\n").view_of())
         std.sys.Stdio.Capture.feed(v.view_of())
-        let ls: Lines = match stdin_lines_from_stdin() {
+        let ls: Lines = match stdin_lines_from_stdin(false) {
             .Ok(l) => l
             .Err(_) => lines_of("")
         }
@@ -602,6 +929,7 @@ test "adopted lines merge into the ranked order" {
     let full0: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 1u64, false)
     let st: State = ui_test_state([])
     st.query = "a"
+    st.cursor = st.query.len()
     st.list = MatchList.Ranked { ids: ids_of(full0.view_of()) }
     let rk: Ranker = Ranker { ranked: full0, scratch: [], ranked_upto: 1u64, ranked_valid: true, query_unchanged: true }
 
@@ -891,6 +1219,7 @@ test "identity and ranked lists switch across query edits" {
 
     // type: a Ranked list is committed, ordered by the query
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     assert matches_len(st.list, st.rh) == 2u64
@@ -900,6 +1229,7 @@ test "identity and ranked lists switch across query edits" {
 
     // ctrl-u: back to the identity — count intact, ranked cleared, no list
     st.query = ""
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     assert matches_len(st.list, st.rh) == 3u64
@@ -908,6 +1238,7 @@ test "identity and ranked lists switch across query edits" {
 
     // retype: Ranked again, with the same content as the first edit's list
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     assert matches_len(st.list, st.rh) == 2u64
@@ -917,6 +1248,7 @@ test "identity and ranked lists switch across query edits" {
     // lines arriving under an unchanged empty query grow the identity count
     // only: still no ranking, no list
     st.query = ""
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     let added: u64 = feed_chunk(mut lines, std.bytes.of_str("extra\n").view_of())
@@ -1028,6 +1360,7 @@ test "backspace cache hit serves exactly and allocates and copies nothing" {
     // the user backspaces from "ab" back to "a": the hit answers it with no
     // heap allocation and no buffer copy
     st.query = "a"
+    st.cursor = st.query.len()
     st.dirty = true
     assert budgeted_hit(mut st, mut rk, 3u64)
     // the served list is exactly the archived result
@@ -1055,6 +1388,7 @@ test "new lines make an archived result a miss, and a cached list re-ranks fully
 
     // type "ab": committed and archived for 2 lines
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     let want_ab: Vec<Scored> = rank_scored(mut m, "ab", lines, 0u64, 2u64, false)
@@ -1066,6 +1400,7 @@ test "new lines make an archived result a miss, and a cached list re-ranks fully
 
     // backspace to "a": committed and archived too
     st.query = "a"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     let want_a2: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, 2u64, false)
@@ -1074,6 +1409,7 @@ test "new lines make an archived result a miss, and a cached list re-ranks fully
 
     // retype "ab": an exact archived entry exists — served from the history
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     assert st.list is .Cached { idx: _ }
@@ -1105,6 +1441,7 @@ test "typing, backspace, retype, ctrl-w and ctrl-u keep exact results" {
     let st: State = ui_test_state([])
     let cli: Cli = Cli {}
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
 
@@ -1139,6 +1476,7 @@ test "typing, backspace, retype, ctrl-w and ctrl-u keep exact results" {
 
     // retype "ab" once more, then ctrl-u clears it again
     st.query = "ab"
+    st.cursor = st.query.len()
     st.dirty = true
     assert refresh_pending(mut st, mut rk, mut m, lines, false)
     handle_key(mut st, 'u', terminal.MOD_CTRL, cli)
@@ -2033,4 +2371,563 @@ test "one feed crossing slab boundaries keeps every slab exact" {
     assert got.staging_offsets.len() == 0u64
     assert line_view(got, 9999u64) == "tail still open now done"
     assert line_view(got, 10000u64) == "after"
+}
+
+test "cli parse layout border header pointer marker" {
+    let v: Vec<str> = []
+    v.push("--layout=default")
+    v.push("--border=rounded")
+    v.push("--header")
+    v.push("pick one")
+    v.push("--pointer=▶ ")
+    v.push("--marker=✓ ")
+    v.push("--tac")
+    v.push("--no-sort")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.layout is .Default
+    assert cli.border is .Rounded
+    assert cli.header is .Some("pick one")
+    assert cli.pointer == "▶ "
+    assert cli.marker == "✓ "
+    assert cli.tac
+    assert cli.no_sort
+    assert cli.bad is .None
+}
+
+test "cli parse layout and border defaults and rejects" {
+    let v: Vec<str> = []
+    v.push("--border")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.border is .Rounded
+    assert cli.layout is .Reverse
+    let w: Vec<str> = []
+    w.push("--layout=upside-down")
+    let cli2: Cli = parse_cli(argv_of(w))
+    assert cli2.bad is .Some(_)
+    let x: Vec<str> = []
+    x.push("--border=wavy")
+    let cli3: Cli = parse_cli(argv_of(x))
+    assert cli3.bad is .Some(_)
+    let y: Vec<str> = []
+    y.push("--layout")
+    y.push("default")
+    let cli4: Cli = parse_cli(argv_of(y))
+    assert cli4.layout is .Default
+    let z: Vec<str> = []
+    z.push("--border=horizontal")
+    let cli5: Cli = parse_cli(argv_of(z))
+    assert cli5.border is .Horizontal
+}
+
+test "ranked ids no sort keeps input order" {
+    // every line matches "m"; --no-sort keeps gid order even though gamma
+    // would score best
+    let lines: Lines = lines_of("xax\nxxa\nxa\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids_opt(mut m, "xa", lines, false, true, false)
+    assert ids.len() == 3u64
+    assert ids[0u64].to_u64() == 0u64
+    assert ids[1u64].to_u64() == 1u64
+    assert ids[2u64].to_u64() == 2u64
+    // sorted (default) puts the exact short line (gid 2) first
+    let sorted: Vec<u32> = ranked_ids_opt(mut m, "xa", lines, false, false, false)
+    assert sorted[0u64].to_u64() == 2u64
+}
+
+test "ranked ids tac flips the tie-break" {
+    // "mu" and "am" both match mu/am? build exact ties: same score, same
+    // length, differing gid
+    let lines: Lines = lines_of("ma\nmb\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let plain: Vec<u32> = ranked_ids_opt(mut m, "m", lines, false, false, false)
+    assert plain[0u64].to_u64() == 0u64
+    assert plain[1u64].to_u64() == 1u64
+    let tac: Vec<u32> = ranked_ids_opt(mut m, "m", lines, false, false, true)
+    assert tac[0u64].to_u64() == 1u64
+    assert tac[1u64].to_u64() == 0u64
+}
+
+test "merge into no sort concatenates chunk runs in gid order" {
+    provide { std.tasks.PoolTasks } {
+    let lines: Lines = lines_of("delta\nmu\ngamma\nalpha\nbeta\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    // "a" matches delta(0), gamma(2), alpha(3), beta(4): chunk 0 holds
+    // [0, 2], chunk 1 holds [3, 4], and the concat keeps gid order
+    let runs: Vec<ChunkRun> = []
+    let r1: Vec<fuzzy.Ranked> = rank_chunk_opt(mut m, "a", lines, 0u64, 3u64, false, true, false)
+    runs.push(ChunkRun { run: r1, groups: [] })
+    let r2: Vec<fuzzy.Ranked> = rank_chunk_opt(mut m, "a", lines, 3u64, 2u64, false, true, false)
+    runs.push(ChunkRun { run: r2, groups: [] })
+    let ranked: Vec<Scored> = []
+    let ids: Vec<u32> = []
+    let _ : MergeTimes = merge_into_opt(move runs, lines, 3u64, mut ranked, mut ids, true, false)
+    assert ids.len() == 4u64
+    assert ids[0u64] == 0u32
+    assert ids[1u64] == 2u32
+    assert ids[2u64] == 3u32
+    assert ids[3u64] == 4u32
+    }
+}
+
+test "ranked no sort equals full input order across chunks" {
+    // multi-chunk no_sort: chunked ranking + concat == one-pass input order
+    provide { std.tasks.PoolTasks } {
+    let lines: Lines = lines_of("delta\nmu\ngamma\nalpha\nbeta\nepsilon\n")
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let runs: Vec<ChunkRun> = rank_chunks_opt(lines, "a", false, .Smart, lines_count(lines), 2u64, 3u64, true, false)
+    let ranked: Vec<Scored> = []
+    let ids: Vec<u32> = []
+    let _ : MergeTimes = merge_into_opt(move runs, lines, 2u64, mut ranked, mut ids, true, false)
+    let want: Vec<Scored> = rank_scored(mut m, "a", lines, 0u64, lines_count(lines), false)
+    // no_sort keeps input order: the gids are 0..n of the matches ascending
+    let want_ids: Vec<u32> = ranked_ids_opt(mut m, "a", lines, false, true, false)
+    assert ids.len() == want.len()
+    assert ids.len() == want_ids.len()
+    for i in 0..ids.len() {
+        assert ids[i] == want_ids[i]
+    }
+    }
+}
+
+test "sort rows tac reverses equal-key order" {
+    // equal (score, len): ascending gid without tac, descending with it —
+    // this exercises the counting-sort shortcut (span 0)
+    let rows: Vec<Row> = []
+    rows.push(Row { index: 0u32, score: 5i32, len: 2u32 })
+    rows.push(Row { index: 1u32, score: 5i32, len: 2u32 })
+    rows.push(Row { index: 2u32, score: 5i32, len: 2u32 })
+    let up: Vec<Row> = rows.clone()
+    sort_rows_opt(mut up, false)
+    assert up[0u64].index == 0u32
+    assert up[2u64].index == 2u32
+    let down: Vec<Row> = rows.clone()
+    sort_rows_opt(mut down, true)
+    assert down[0u64].index == 2u32
+    assert down[2u64].index == 0u32
+}
+
+test "merge scored tac keeps the flipped tie-break" {
+    // a and b hold one equal-key record each; tac merges the later gid first
+    let a: Vec<Scored> = []
+    a.push(Scored { score: 5i32, len: 2u32, gid: 1u32 })
+    let b: Vec<Scored> = []
+    b.push(Scored { score: 5i32, len: 2u32, gid: 7u32 })
+    let plain: Vec<Scored> = merge_scored_opt(a.view_of(), b.view_of(), false)
+    assert plain[0u64].gid == 1u32
+    assert plain[1u64].gid == 7u32
+    let tac: Vec<Scored> = merge_scored_opt(a.view_of(), b.view_of(), true)
+    assert tac[0u64].gid == 7u32
+    assert tac[1u64].gid == 1u32
+}
+
+test "cur gid tac reads identity and no sort lists backwards" {
+    // identity + tac: match i is line n-1-i
+    let ids: Vec<u64> = [0u64, 1u64, 2u64]
+    let st: State = ui_test_state(ids)
+    st.list = identity_list(3u64)
+    st.tac = true
+    assert cur_gid(st, 0u64) == 2u64
+    assert cur_gid(st, 1u64) == 1u64
+    assert cur_gid(st, 2u64) == 0u64
+    // no_sort + tac: a gid-ascending Ranked list reads back to front
+    let st2: State = ui_test_state([0u64, 1u64, 2u64, 3u64])
+    st2.no_sort = true
+    st2.tac = true
+    assert cur_gid(st2, 0u64) == 3u64
+    assert cur_gid(st2, 3u64) == 0u64
+    // no_sort without tac reads forward
+    let st3: State = ui_test_state([0u64, 1u64, 2u64, 3u64])
+    st3.no_sort = true
+    assert cur_gid(st3, 0u64) == 0u64
+    assert cur_gid(st3, 3u64) == 3u64
+}
+
+test "filter mode no sort keeps input order" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = lines_of("mx\nmu\ngamma\n")
+        let cli: Cli = Cli { no_sort: true }
+        let code: u8 = filter_mode(lines, "m", cli)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == "mx\nmu\ngamma\n"
+    }
+}
+
+test "filter mode tac reverses the input order" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = lines_of("delta\nmu\ngamma\n")
+        let cli: Cli = Cli { tac: true }
+        let code: u8 = filter_mode(lines, "", cli)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == "gamma\nmu\ndelta\n"
+    }
+}
+
+test "filter mode no sort with tac reads back to front" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = lines_of("mx\nmu\ngamma\n")
+        let cli: Cli = Cli { no_sort: true, tac: true }
+        let code: u8 = filter_mode(lines, "m", cli)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == "gamma\nmu\nmx\n"
+    }
+}
+
+test "handle key movement flips in default layout" {
+    let cli: Cli = Cli { layout: .Default }
+    let st: State = ui_test_state([0u64, 1u64, 2u64])
+    // up moves to the next (worse) match; down back toward the prompt
+    handle_key(mut st, terminal.KEY_UP, 0u8, cli)
+    assert st.pos == 1u64
+    handle_key(mut st, terminal.KEY_UP, 0u8, cli)
+    assert st.pos == 2u64
+    handle_key(mut st, terminal.KEY_UP, 0u8, cli)
+    assert st.pos == 2u64
+    handle_key(mut st, terminal.KEY_DOWN, 0u8, cli)
+    assert st.pos == 1u64
+    // HOME is the screen top (last match), END the prompt side (best)
+    handle_key(mut st, terminal.KEY_HOME, 0u8, cli)
+    assert st.pos == 2u64
+    handle_key(mut st, terminal.KEY_END, 0u8, cli)
+    assert st.pos == 0u64
+    // reverse layout keeps the old directions
+    let rcli: Cli = Cli {}
+    let rst: State = ui_test_state([0u64, 1u64, 2u64])
+    handle_key(mut rst, terminal.KEY_UP, 0u8, rcli)
+    assert rst.pos == 0u64
+    handle_key(mut rst, terminal.KEY_DOWN, 0u8, rcli)
+    assert rst.pos == 1u64
+    handle_key(mut rst, terminal.KEY_HOME, 0u8, rcli)
+    assert rst.pos == 0u64
+    handle_key(mut rst, terminal.KEY_END, 0u8, rcli)
+    assert rst.pos == 2u64
+}
+
+test "sort rows handles mixed positive and negative scores in counting sort" {
+    // scores crossing zero exercise the sign-extended `max - score` bucket
+    // index, which wraps for negative scores (span 8 < 2048: counting path)
+    let rows: Vec<Row> = [
+        Row { index: 0u32, score: -3i32, len: 5u32 },
+        Row { index: 1u32, score: 5i32, len: 5u32 },
+        Row { index: 2u32, score: 0i32, len: 5u32 },
+        Row { index: 3u32, score: -3i32, len: 2u32 },
+    ]
+    sort_rows_opt(mut rows, false)
+    assert rows[0u64].index == 1u32
+    assert rows[1u64].index == 2u32
+    assert rows[2u64].index == 3u32
+    assert rows[3u64].index == 0u32
+}
+
+// ─── Stage 6: --ansi ─────────────────────────────────────────────────────
+
+fn ansi_lines_of(data: str) -> Lines {
+    let lines: Lines = empty_lines_with(true)
+    let _ : u64 = feed_chunk(mut lines, data)
+    let _ : u64 = feed_eof(mut lines)
+    lines
+}
+
+test "ansi strip drops csi 16 256 truecolor and resets" {
+    let a: Vec<u8> = strip_to_vec("\x1b[31mhi\x1b[0m")
+    assert std.bytes.cmp(a.view_of(), std.bytes.of_str("hi").view_of()) is .Equal
+    let b: Vec<u8> = strip_to_vec("\x1b[38;5;196mhi\x1b[0m")
+    assert std.bytes.cmp(b.view_of(), std.bytes.of_str("hi").view_of()) is .Equal
+    let c: Vec<u8> = strip_to_vec("\x1b[38;2;1;2;3mhi\x1b[0m")
+    assert std.bytes.cmp(c.view_of(), std.bytes.of_str("hi").view_of()) is .Equal
+    let d: Vec<u8> = strip_to_vec("a\x1b[1;4mb\x1b[0mc")
+    assert std.bytes.cmp(d.view_of(), std.bytes.of_str("abc").view_of()) is .Equal
+    assert has_ansi("\x1b[31m")
+    assert !has_ansi("plain text")
+}
+
+test "ansi strip drops osc hyperlinks and two byte escapes" {
+    // OSC BEL form: the link URL is dropped, the link text stays
+    let a: Vec<u8> = strip_to_vec("\x1b]8;;http://x\x07link\x1b]8;;\x07")
+    assert std.bytes.cmp(a.view_of(), std.bytes.of_str("link").view_of()) is .Equal
+    // OSC ST form
+    let b: Vec<u8> = strip_to_vec("\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\")
+    assert std.bytes.cmp(b.view_of(), std.bytes.of_str("link").view_of()) is .Equal
+    // window title OSC
+    let c: Vec<u8> = strip_to_vec("a\x1b]0;title\x07b")
+    assert std.bytes.cmp(c.view_of(), std.bytes.of_str("ab").view_of()) is .Equal
+    // two-byte ESC
+    let d: Vec<u8> = strip_to_vec("\x1bMabc")
+    assert std.bytes.cmp(d.view_of(), std.bytes.of_str("abc").view_of()) is .Equal
+    // UTF-8 C1 CSI (0xC2 0x9B) behaves like ESC [
+    let c1: Vec<u8> = std.bytes.of_str("")
+    c1.push(0xc2u8)
+    c1.push(0x9bu8)
+    c1.push_bytes(std.bytes.of_str("31mhi").view_of())
+    let e: Vec<u8> = strip_to_vec(c1.view_of())
+    assert std.bytes.cmp(e.view_of(), std.bytes.of_str("hi").view_of()) is .Equal
+}
+
+test "ansi strip handles broken sequences at end of line" {
+    let a: Vec<u8> = strip_to_vec("ab\x1b[31")
+    assert std.bytes.cmp(a.view_of(), std.bytes.of_str("ab").view_of()) is .Equal
+    let b: Vec<u8> = strip_to_vec("x\x1b")
+    assert std.bytes.cmp(b.view_of(), std.bytes.of_str("x").view_of()) is .Equal
+    let c: Vec<u8> = strip_to_vec("y\x1b]0;unterminated")
+    assert std.bytes.cmp(c.view_of(), std.bytes.of_str("y").view_of()) is .Equal
+    let d: Vec<u8> = strip_to_vec("z\x1b[")
+    assert std.bytes.cmp(d.view_of(), std.bytes.of_str("z").view_of()) is .Equal
+}
+
+test "ansi feed strips to plain text and keeps the colored raw" {
+    let lines: Lines = ansi_lines_of("\x1b[31mhello\x1b[0m world\nplain\n")
+    assert lines_count(lines) == 2u64
+    // the plain text is what matching, highlighting and printing see
+    assert line_view(lines, 0u64) == "hello world"
+    assert line_view(lines, 1u64) == "plain"
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "world", lines, false)
+    assert ids.len() == 1u64
+    assert ids[0u64].to_u64() == 0u64
+    // the colored raw is kept for the line that had escapes, absent for the rest
+    assert line_ansi_view(lines, 0u64) is .Some("\x1b[31mhello\x1b[0m world")
+    assert line_ansi_view(lines, 1u64) is .None
+    // printing emits the stripped plain text
+    let out: [u8] = line_bytes(lines, 0u64)
+    assert std.bytes.cmp(out, std.bytes.of_str("hello world").view_of()) is .Equal
+}
+
+test "ansi feed crlf keeps the separator rules" {
+    let lines: Lines = ansi_lines_of("\x1b[31mhi\x1b[0m\r\nplain\r\n")
+    assert line_view(lines, 0u64) == "hi"
+    assert line_view(lines, 1u64) == "plain"
+    assert line_ansi_view(lines, 0u64) is .Some("\x1b[31mhi\x1b[0m")
+    assert line_len(lines, 0u64) == 2u64
+}
+
+test "ansi escape split across chunks completes in the open tail" {
+    let lines: Lines = empty_lines_with(true)
+    let _ : u64 = feed_chunk(mut lines, "xx\x1b[")
+    let _ : u64 = feed_chunk(mut lines, "31mhello\n")
+    let _ : u64 = feed_eof(mut lines)
+    assert lines_count(lines) == 1u64
+    assert line_view(lines, 0u64) == "xxhello"
+    assert line_ansi_view(lines, 0u64) is .Some("xx\x1b[31mhello")
+}
+
+test "ansi line without trailing newline seals at eof" {
+    let lines: Lines = empty_lines_with(true)
+    let _ : u64 = feed_chunk(mut lines, "\x1b[32mgreen")
+    let _ : u64 = feed_eof(mut lines)
+    assert lines_count(lines) == 1u64
+    assert line_view(lines, 0u64) == "green"
+    assert line_ansi_view(lines, 0u64) is .Some("\x1b[32mgreen")
+}
+
+test "ansi feed across a slab boundary" {
+    let lines: Lines = empty_lines_with(true)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < 4095u64 {
+        buf.push_str("plain\n")
+        i += 1u64
+    }
+    buf.push_str("\x1b[31mred one\n")
+    buf.push_str("\x1b[32mgreen two\n")
+    let _ : u64 = feed_chunk(mut lines, buf.view_of())
+    let _ : u64 = feed_eof(mut lines)
+    assert lines_count(lines) == 4097u64
+    assert lines.ansi_chunks.len() == 2u64
+    // slab 0 holds the red line as its last (gid 4095), slab 1 the green one
+    assert line_view(lines, 4095u64) == "red one"
+    assert line_ansi_view(lines, 4095u64) is .Some("\x1b[31mred one")
+    assert line_view(lines, 4096u64) == "green two"
+    assert line_ansi_view(lines, 4096u64) is .Some("\x1b[32mgreen two")
+    // a plain line inside a colored slab reads as .None
+    assert line_ansi_view(lines, 0u64) is .None
+    assert line_ansi_view(lines, 4094u64) is .None
+}
+
+test "ansi slabs without escapes seal as none" {
+    let lines: Lines = ansi_lines_of("a\nb\nc\n")
+    assert lines.ansi_chunks.len() == 1u64
+    assert lines.ansi_chunks[0u64] is .None
+    assert line_ansi_view(lines, 1u64) is .None
+    // zero colored bytes buffered at all
+    assert lines.staging_ansi.len() == 0u64
+}
+
+test "ansi mode off keeps escape bytes and stores nothing" {
+    let lines: Lines = lines_of("\x1b[31mhello\x1b[0m\n")
+    // without --ansi the escapes are ordinary text: nothing is stripped,
+    // nothing is stored, the hot path is untouched
+    assert line_view(lines, 0u64) == "\x1b[31mhello\x1b[0m"
+    assert lines.ansi_chunks.is_empty()
+    assert line_ansi_view(lines, 0u64) is .None
+    assert line_ansi_staging_str(lines, 0u64) is .None
+    // and the color codes ARE searchable (fzf parity: no --ansi, no strip)
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let ids: Vec<u32> = ranked_ids(mut m, "31m", lines, false)
+    assert ids.len() == 1u64
+}
+
+test "ansi invalid utf8 line shadows raw and keeps stripped originals" {
+    let v: Vec<u8> = std.bytes.of_str("\x1b[31ma")
+    v.push(0xffu8)
+    v.push_bytes(std.bytes.of_str("b\x1b[0mc\n").view_of())
+    let lines: Lines = empty_lines_with(true)
+    let _ : u64 = feed_chunk(mut lines, v.view_of())
+    let _ : u64 = feed_eof(mut lines)
+    // the plain text is the walk of the shadowed raw (invalid byte -> '?')
+    assert line_view(lines, 0u64) == "a?bc"
+    // the stored raw is the shadow, aligned with the plain
+    assert line_ansi_view(lines, 0u64) is .Some("\x1b[31ma?b\x1b[0mc")
+    // printing emits the stripped ORIGINAL bytes, invalid byte intact
+    let out: [u8] = line_bytes(lines, 0u64)
+    let want: Vec<u8> = std.bytes.of_str("a")
+    want.push(0xffu8)
+    want.push_bytes(std.bytes.of_str("bc").view_of())
+    assert std.bytes.cmp(out, want.view_of()) is .Equal
+}
+
+test "ansi highlight runs use the stripped plain offsets" {
+    // Arabic + ANSI: the highlight is computed on the plain text and the
+    // byte offsets address the visible characters only
+    let lines: Lines = ansi_lines_of("\x1b[31mمرحبا\x1b[0m world\n")
+    let plain: view str = line_view(lines, 0u64)
+    assert plain == "مرحبا world"
+    let m: fuzzy.Matcher = fuzzy.Matcher.new(.Smart)
+    let spots: Vec<u64> = highlight_spots_mode(mut m, "مرحبا", plain, false, .Smart)
+    assert spots.len() == 10u64
+    assert spots[0u64] == 0u64
+    assert spots[9u64] == 9u64
+    let runs: Vec<Run> = highlight_runs(spots.view_of(), plain)
+    assert runs.len() == 1u64
+    assert runs[0u64].from == 0u64
+    assert runs[0u64].to == 10u64
+}
+
+test "filter mode with ansi prints the plain text" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = ansi_lines_of("\x1b[31mhello\x1b[0m\nplain\n")
+        let cli: Cli = Cli { ansi: true }
+        let code: u8 = filter_mode(lines, "hello", cli)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == "hello\n"
+    }
+}
+
+test "filter mode with ansi does not match color codes" {
+    provide { std.sys.Stdio.Capture } {
+        let lines: Lines = ansi_lines_of("\x1b[31mhello\x1b[0m\nplain\n")
+        let cli: Cli = Cli { ansi: true }
+        // the codes are stripped before matching: "31m" matches nothing
+        let code: u8 = filter_mode(lines, "31m", cli)
+        assert code == 1u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? "<capture was not valid UTF-8>"
+        assert out == ""
+    }
+}
+
+test "sgr param span detects csi sgr only" {
+    let b: [u8] = "\x1b[31;1m"
+    match sgr_param_span(b, 0u64, 7u64) {
+        .Some((lo, hi)) => {
+            assert lo == 2u64
+            assert hi == 6u64
+        }
+        .None => assert false
+    }
+    let o: [u8] = "\x1b]8;;x\x07"
+    assert sgr_param_span(o, 0u64, 8u64) is .None
+    let two: [u8] = "\x1bM"
+    assert sgr_param_span(two, 0u64, 2u64) is .None
+    let none3: [u8] = "\x1b[2J"
+    assert sgr_param_span(none3, 0u64, 4u64) is .None
+}
+
+test "apply sgr parses colors attrs and defaults" {
+    let st: AnsiStyle = ansi_style_new()
+    let s1: AnsiStyle = apply_sgr(st, "31")
+    assert s1.fg == .Some(terminal.Color.Ansi { idx: 1u8 })
+    let s2: AnsiStyle = apply_sgr(st, "38;5;196")
+    assert s2.fg == .Some(terminal.Color.Palette { idx: 196u8 })
+    let s3: AnsiStyle = apply_sgr(st, "38;2;10;20;30")
+    assert s3.fg == .Some(terminal.Color.Rgb { r: 10u8, g: 20u8, b: 30u8 })
+    let s4: AnsiStyle = apply_sgr(st, "48;5;22")
+    assert s4.bg == .Some(terminal.Color.Palette { idx: 22u8 })
+    let s5: AnsiStyle = apply_sgr(st, "91")
+    assert s5.fg == .Some(terminal.Color.Ansi { idx: 9u8 })
+    let s6: AnsiStyle = apply_sgr(st, "104")
+    assert s6.bg == .Some(terminal.Color.Ansi { idx: 12u8 })
+    let s7: AnsiStyle = apply_sgr(st, "1;3;4;7")
+    assert s7.bold
+    assert s7.italic
+    assert s7.underline
+    assert s7.reverse
+    let s8: AnsiStyle = apply_sgr(s7, "22;23;24;27")
+    assert !s8.bold
+    assert !s8.italic
+    assert !s8.underline
+    assert !s8.reverse
+    // 39/49 fall back to the theme, ESC[m (empty params) is a reset
+    let s9: AnsiStyle = apply_sgr(s1, "39")
+    assert s9.fg is .None
+    let s10: AnsiStyle = apply_sgr(s4, "49")
+    assert s10.bg is .None
+    let s11: AnsiStyle = apply_sgr(s5, "")
+    assert s11.fg is .None
+    // a reset keeps later params (reset-then-bold)
+    let s12: AnsiStyle = apply_sgr(s5, "0;1")
+    assert s12.fg is .None
+    assert s12.bold
+}
+
+test "ansi cell style keeps the selection bar and the highlight on top" {
+    let base: terminal.Style = terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_NONE }
+    let cur: terminal.Style = terminal.Style { fg: .Ansi { idx: 0u8 }, bg: .Ansi { idx: 7u8 }, attr: terminal.ATTR_NONE }
+    let hot: terminal.Style = terminal.Style { fg: .Ansi { idx: 2u8 }, bg: .Default, attr: terminal.ATTR_BOLD }
+    // nothing specified: exactly the base style (an SGR reset lands here,
+    // so the current line's bar survives any number of resets)
+    let st0: AnsiStyle = ansi_style_new()
+    assert ansi_cell_style(st0, cur, hot, false, true) == cur
+    // an input fg overrides the base fg on non-current, non-highlighted
+    let red: AnsiStyle = apply_sgr(st0, "31")
+    let s1: terminal.Style = ansi_cell_style(red, base, hot, false, false)
+    assert s1.fg == terminal.Color.Ansi { idx: 1u8 }
+    // ...but never the current line's background (bg+ stays whole)
+    let redbg: AnsiStyle = apply_sgr(red, "41")
+    let s2: terminal.Style = ansi_cell_style(redbg, cur, hot, false, true)
+    assert s2.bg == cur.bg
+    // a non-current row takes the input background
+    let s3: terminal.Style = ansi_cell_style(redbg, base, hot, false, false)
+    assert s3.bg == terminal.Color.Ansi { idx: 1u8 }
+    // the highlight wins over any input color, keeping the bar on is_cur
+    let s4: terminal.Style = ansi_cell_style(redbg, base, hot, true, false)
+    assert s4.fg == terminal.Color.Ansi { idx: 2u8 }
+    assert s4.attr == terminal.ATTR_BOLD
+    let s5: terminal.Style = ansi_cell_style(redbg, cur, hot, true, true)
+    assert s5.fg == terminal.Color.Ansi { idx: 2u8 }
+    assert s5.bg == cur.bg
+    // attributes merge with the base on plain cells
+    let boldit: AnsiStyle = apply_sgr(st0, "1;3")
+    let s6: terminal.Style = ansi_cell_style(boldit, base, hot, false, false)
+    assert s6.attr == (terminal.Attr { bits: terminal.ATTR_BOLD.bits | terminal.ATTR_ITALIC.bits })
+    // a reset falls back to the base while bg+ stays: the bar is never cut
+    let reset: AnsiStyle = apply_sgr(redbg, "0")
+    let s7: terminal.Style = ansi_cell_style(reset, cur, hot, false, true)
+    assert s7 == cur
+}
+
+test "ansi cli parse" {
+    let v: Vec<str> = []
+    v.push("--ansi")
+    let cli: Cli = parse_cli(argv_of(v))
+    assert cli.ansi
+    assert cli.bad is .None
+    let w: Vec<str> = []
+    w.push("-q")
+    w.push("x")
+    w.push("--ansi")
+    let cli2: Cli = parse_cli(argv_of(w))
+    assert cli2.ansi
+    assert cli2.query == "x"
 }

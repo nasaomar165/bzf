@@ -12,14 +12,14 @@ bzf --filter 'sig' < lines.txt                # non-interactive
 
 ## Status
 
-Version 0.1.0, young. Built and measured on Linux x86-64 only, with Blood
+Version 0.2.0, young. Built and measured on Linux x86-64 only, with Blood
 0.0.28 (pre-alpha). Prebuilt binaries are published on
 [GitHub Releases](https://github.com/nasaomar165/bzf/releases) and require
 glibc 2.34+ and an x86-64-v3 CPU (AVX2).
 
 ## Performance
 
-1,000,000 lines, **4-core** GitHub Actions runner (`ubuntu-24.04`), against
+These numbers were measured on **bzf 0.1.0**: 1,000,000 lines, **4-core** GitHub Actions runner (`ubuntu-24.04`), against
 fzf 0.77.0, medians of 5 interleaved runs. Full tables, 2→4 core scaling,
 `--filter`, and 2M-line checks: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -36,6 +36,10 @@ fzf 0.77.0, medians of 5 interleaved runs. Full tables, 2→4 core scaling,
 fzf is faster at aborting while input is still streaming (19.6 ms vs 33.1 ms).
 Nothing has been measured on 8+ cores yet.
 
+0.2.0 adds `--ansi` and loads colored input much faster than 0.1.0. Its numbers
+were measured on **1 core**, so do not compare them with the table above:
+[docs/BENCH-0.2.0.md](docs/BENCH-0.2.0.md).
+
 ## Install
 
 ### Prebuilt binary (Linux x86-64)
@@ -44,7 +48,7 @@ Download the release archive and `SHA256SUMS.txt` from
 [GitHub Releases](https://github.com/nasaomar165/bzf/releases):
 
 ```sh
-ver=0.1.0
+ver=0.2.0
 base="https://github.com/nasaomar165/bzf/releases/download/v${ver}"
 archive="bzf-${ver}-linux-x86_64.tar.gz"
 
@@ -54,6 +58,13 @@ grep "  ${archive}\$" SHA256SUMS.txt | sha256sum -c -
 tar -xzf "${archive}"
 mkdir -p ~/.local/bin
 install -m 755 "bzf-${ver}-linux-x86_64/bzf" ~/.local/bin/bzf
+```
+
+Releases from 0.2.0 on carry a build provenance attestation. To check it with
+the GitHub CLI:
+
+```sh
+gh attestation verify "${archive}" --repo nasaomar165/bzf
 ```
 
 Windows is not supported natively yet; run the Linux binary under WSL.
@@ -83,14 +94,25 @@ install -m 755 bzf ~/.local/bin/bzf
 | `-m`, `--multi` | mark lines with TAB |
 | `--height N` | draw N rows inline |
 | `--prompt STR` | prompt text |
+| `--pointer STR` | pointer of the current line (default `> `) |
+| `--marker STR` | multi-select marker (default `+ `) |
+| `--header STR` | a header line under the prompt |
+| `--layout L` | `reverse` (prompt on top, default) or `default` (prompt at the bottom, arrows flip) |
+| `--border B` | `rounded`, `sharp`, `horizontal` or `none` frame |
+| `--color SPEC` | theme: `dark`, `light`, `16`, `bw`, and/or `key:color` slots (fg, bg, hl, fg+, bg+, hl+, info, prompt, query, pointer, marker, border, header; color = name, 0-255, `#rrggbb`, `-1`); `NO_COLOR` switches to bw |
+| `--tac` | reverse input order (ties break to the later line) |
+| `--no-sort` | keep input order instead of ranking |
+| `--ansi` | read ANSI colors in the input: match and print the plain text, draw the input's colors |
 | `-h`, `--help` / `-v`, `--version` | help / version |
 
 **Search syntax:** `'word` exact, `^word` prefix, `word$` suffix, `!word`
 negation; spaces separate terms; `\ ` is a literal space.
 
-**Keys:** arrows or ctrl-p/n/k/j move; Home/End/PageUp/PageDown jump; ctrl-u
-clears; ctrl-w deletes a word; TAB marks; Enter accepts; Esc, ctrl-c, ctrl-g,
-ctrl-q abort.
+**Keys:** arrows or ctrl-p/n/j move (ctrl-k is kill-line, not movement);
+Home/End/PageUp/PageDown jump; left/right or ctrl-b/f move the text cursor;
+ctrl-a/e jump to the text start/end; ctrl-u deletes to the text start; ctrl-k
+deletes to the end; ctrl-w deletes a word; ctrl-d deletes forward; backspace
+deletes backward; TAB marks; Enter accepts; Esc, ctrl-c, ctrl-g, ctrl-q abort.
 
 **Exit codes:** 0 selection or matches, 1 nothing, 2 usage or read error,
 130 aborted.
@@ -98,17 +120,23 @@ ctrl-q abort.
 ## Behavior notes
 
 - An empty query keeps input order.
+- On a single-core machine, Esc pressed right after Enter while ranking is
+  still running does not abort: the selection is printed.
+  `BLOOD_THREADS=2` avoids this.
 - Marked lines are printed in the order they were marked, including lines the
   current query hides.
 - Input is shown while it is still arriving (`tail -f log | bzf` works).
 - Lines that are not valid UTF-8 are kept and printed byte for byte. For
   matching, each invalid byte counts as `?`.
 - A trailing `\r` is stripped.
+- With `--ansi`, matching, highlighting and printing see the stripped plain
+  text; the list is drawn in the input's own colors (OSC hyperlink bodies are
+  dropped, the link text stays); `--color=bw` or `NO_COLOR` suppresses them.
 
 ## Not in bzf
 
 Preview windows, `--delimiter`/`--nth`, key bindings, multi-line items, shell
-integration, ANSI color input, Windows support, and most other fzf options.
+integration, Windows support, and most other fzf options.
 
 ## How it works
 
@@ -119,9 +147,10 @@ is immediate. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Testing
 
-`blood test` runs 80 tests. `bench/parity.py OLD NEW` compares two binaries
+`blood test` runs 131 tests. `bench/parity.py OLD NEW` compares two binaries
 through terminal scenarios and `--filter` output. Run both after changing the
-ranking engine or upgrading Blood.
+ranking engine or upgrading Blood (with `NO_COLOR` unset: `env -u NO_COLOR
+python3 bench/parity.py OLD NEW`).
 
 ## Credits and license
 

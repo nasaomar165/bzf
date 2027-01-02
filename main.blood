@@ -1,9 +1,9 @@
 namespace bzf
 
-pub const VERSION: str = "bzf 0.1.0\n"
+pub const VERSION: str = "bzf 0.2.0\n"
 
 const HELP: str = """
-bzf 0.1.0 - a fuzzy finder (Blood port of the fzf core)
+bzf 0.2.0 - a fuzzy finder (Blood port of the fzf core)
 
 usage: bzf [options]
 
@@ -20,6 +20,22 @@ options:
   -m, --multi        enable multi-select with TAB
   --height N         draw N rows under the prompt instead of full screen
   --prompt STR       prompt string (default "> ")
+  --pointer STR      pointer string of the current line (default "> ")
+  --marker STR       multi-select marker string (default "+ ")
+  --header STR       header line shown under the prompt (default none)
+  --layout L         prompt placement: reverse (top, default) or default (bottom)
+  --border B         draw a frame around the list: rounded (default with
+                     --border), sharp, horizontal, or none
+  --color SPEC       fzf-style theme: a preset (dark, light, 16, bw) and/or
+                     comma-separated key:color slots (fg, bg, hl, fg+, bg+,
+                     hl+, info, prompt, query, pointer, marker, border,
+                     header; color = name, 0-255, #rrggbb, -1). NO_COLOR
+                     switches to black and white
+  --tac              show results in reverse input order (ties break to the
+                     later line; with --no-sort the list reads back to front)
+  --no-sort          keep input order instead of ranking (much faster merge)
+  --ansi             read ANSI color codes in the input: match and print the
+                     plain text, draw the line in its input colors
   -h, --help         this help
   -v, --version      version
 
@@ -27,8 +43,11 @@ an empty query keeps input order; non-empty --filter prints matches best first
 (exit 1 when nothing matches).
 
 keys: type to search (queued/pasted edits rank once before actions and redraw);
-arrows / ctrl-p / ctrl-n / ctrl-k / ctrl-j move; HOME/END jump;
-ctrl-u clears the query; ctrl-w deletes a word; TAB marks (with -m); unmarking
+arrows / ctrl-p / ctrl-n / ctrl-j move; HOME/END jump; PAGE_UP/PAGE_DOWN page;
+left/right and ctrl-b/ctrl-f move the text cursor; ctrl-a/ctrl-e jump to the
+text cursor's line start/end; ctrl-u deletes to line start; ctrl-k deletes to
+line end; ctrl-w deletes a word; ctrl-d deletes forward; backspace deletes
+backward. TAB marks (with -m); unmarking
 and re-marking moves a mark to the end. ENTER prints all marks in mark order
 (including lines hidden by the query), or the current line, and exits 1 if
 nothing is selected and there is no match. ESC / ctrl-g / ctrl-c / ctrl-q abort
@@ -61,7 +80,7 @@ pub fn main() -> u8 {
 
         if cli.filter is .Some(fq) {
             // --filter streams like the picker does: no whole-input buffer.
-            let lines: Lines = match stdin_lines_from_stdin() {
+            let lines: Lines = match stdin_lines_from_stdin(cli.ansi) {
                 .Ok(ls) => ls
                 .Err(code) => return code
             }
@@ -77,11 +96,11 @@ pub fn main() -> u8 {
                 return 2u8
             }
         }
-        let lines: Lines = empty_lines()
+        let lines: Lines = empty_lines_with(cli.ansi)
         if stdin_char {
             // the keyboard is not a data source: read it to EOF up front, or
             // the line feeder would steal the keystrokes
-            match stdin_lines_from_stdin() {
+            match stdin_lines_from_stdin(cli.ansi) {
                 .Ok(ls) => lines = ls
                 .Err(code) => return code
             }
@@ -114,8 +133,8 @@ fn stdin_is_chardev() -> Result<bool, std.os.Errno> needs { std.os.Libc } {
 
 /// Turns a completed stdin read into input lines (kept byte-exact, invalid
 /// UTF-8 included), or an exit code when reading failed.
-fn stdin_lines_from_stdin() -> Result<Lines, u8> needs { std.sys.Stdio } {
-    let lines: Lines = empty_lines()
+fn stdin_lines_from_stdin(ansi: bool) -> Result<Lines, u8> needs { std.sys.Stdio } {
+    let lines: Lines = empty_lines_with(ansi)
     let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
     while true {
         let n: u64 = match try std.sys.Stdio.read_in(mut scratch) {
@@ -145,7 +164,9 @@ fn filter_mode(lines: Lines, query: str, cli: Cli) -> u8 needs { std.sys.Stdio }
         let n: u64 = lines_count(lines)
         let i: u64 = 0u64
         while i < n {
-            out.push_bytes(line_bytes(lines, i))
+            // tac prints the empty query's whole input back to front
+            let at: u64 = if cli.tac { n - 1u64 - i } else { i }
+            out.push_bytes(line_bytes(lines, at))
             out.push_str("\n")
             i += 1u64
         }
@@ -156,10 +177,15 @@ fn filter_mode(lines: Lines, query: str, cli: Cli) -> u8 needs { std.sys.Stdio }
             0u8
         }
     } else {
-        let ids: Vec<u32> = ranked_ids(mut matcher, query, lines, cli.exact)
-        for li in ids.view_of() {
-            out.push_bytes(line_bytes(lines, li.to_u64()))
+        let ids: Vec<u32> = ranked_ids_opt(mut matcher, query, lines, cli.exact, cli.no_sort, cli.tac)
+        // a gid-ordered list under --tac reads back to front (the UI's
+        // cur_gid does the same); a sorted list is already in display order
+        let i: u64 = 0u64
+        while i < ids.len() {
+            let at: u64 = if cli.no_sort && cli.tac { ids.len() - 1u64 - i } else { i }
+            out.push_bytes(line_bytes(lines, ids[at].to_u64()))
             out.push_str("\n")
+            i += 1u64
         }
         std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bzf: cannot write to stdout") }
         if ids.len() == 0u64 {

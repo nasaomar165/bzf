@@ -1,0 +1,41 @@
+# keystroke -> results on screen (count + top-10 rows as --filter prints them), typed into one session
+# corpus: /tmp/col.txt (1000000 lines); script 'file_123\x7f\x7f\x7f'; 3 measured runs per tool, tools interleaved
+#  key   query            count      changes results (per tool)
+   +f    'f'               1000000   NO (not measurable) bzf=False fzf=False
+   +i    'fi'              1000000   NO (not measurable) bzf=False fzf=False
+   +l    'fil'             1000000   NO (not measurable) bzf=False fzf=False
+   +e    'file'            1000000   NO (not measurable) bzf=False fzf=False
+   +_    'file_'           1000000   NO (not measurable) bzf=False fzf=False
+   +1    'file_1'           468559   yes
+   +2    'file_12'          114265   yes
+   +3    'file_123'          15850   yes
+   BS    'file_12'          114265   yes
+   BS    'file_1'           468559   yes
+   BS    'file_'           1000000   yes
+  bzf run0: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=41.9ms  +2=27.1ms  +3=27.5ms  BS=2.0ms  BS=2.2ms  BS=1.9ms
+  fzf run0: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=140.6ms  +2=57.9ms  +3=21.7ms  BS=41.1ms  BS=119.8ms  BS=304.1ms
+  bzf run1: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=41.4ms  +2=26.9ms  +3=25.5ms  BS=2.0ms  BS=2.1ms  BS=2.0ms
+  fzf run1: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=224.2ms  +2=58.0ms  +3=28.6ms  BS=39.9ms  BS=121.2ms  BS=306.9ms
+  bzf run2: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=44.9ms  +2=27.2ms  +3=24.9ms  BS=2.0ms  BS=2.2ms  BS=1.9ms
+  fzf run2: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=136.4ms  +2=56.4ms  +3=38.7ms  BS=39.9ms  BS=148.8ms  BS=319.6ms
+  bzf run3: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=40.9ms  +2=26.7ms  +3=25.1ms  BS=1.9ms  BS=2.0ms  BS=1.8ms
+  fzf run3: +f=n/m  +i=n/m  +l=n/m  +e=n/m  +_=n/m  +1=136.8ms  +2=56.9ms  +3=39.0ms  BS=40.7ms  BS=120.4ms  BS=303.4ms
+
+=== keystroke -> results on screen (ms) ===
+key   query               count bzf                                     fzf                                     
++f    'f'               1000000 n/m                                     n/m                                     
++i    'fi'              1000000 n/m                                     n/m                                     
++l    'fil'             1000000 n/m                                     n/m                                     
++e    'file'            1000000 n/m                                     n/m                                     
++_    'file_'           1000000 n/m                                     n/m                                     
++1    'file_1'           468559 median=   41.4 min=   40.9 max=   44.9 n=3median=  136.8 min=  136.4 max=  224.2 n=3
++2    'file_12'          114265 median=   26.9 min=   26.7 max=   27.2 n=3median=   56.9 min=   56.4 max=   58.0 n=3
++3    'file_123'          15850 median=   25.1 min=   24.9 max=   25.5 n=3median=   38.7 min=   28.6 max=   39.0 n=3
+BS    'file_12'          114265 median=    2.0 min=    1.9 max=    2.0 n=3median=   39.9 min=   39.9 max=   40.7 n=3
+BS    'file_1'           468559 median=    2.1 min=    2.0 max=    2.2 n=3median=  121.2 min=  120.4 max=  148.8 n=3
+BS    'file_'           1000000 median=    1.9 min=    1.8 max=    2.0 n=3median=  306.9 min=  303.4 max=  319.6 n=3
+
+=== peak RSS (VmHWM, MiB) and full load (ms), same sessions ===
+tool  peak RSS after load                      peak RSS after typing                    full load                               
+bzf   median=   66.1 min=   66.1 max=   66.1 n=3 median=  116.8 min=  116.8 max=  116.9 n=3 median=   68.2 min=   65.3 max=  203.3 n=3
+fzf   median=  206.2 min=  204.6 max=  211.3 n=3 median=  517.5 min=  516.3 max=  518.8 n=3 median=  468.9 min=  389.3 max=  492.0 n=3

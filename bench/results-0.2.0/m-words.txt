@@ -1,0 +1,28 @@
+# first draw / full load / peak RSS / idle ESC -> exit  (results-based, pyte 80x24)
+# corpus: /tmp/bench-words-1m.txt (1000000 lines)
+  old run0: first_draw=150.1ms full_load=150.7ms esc->exit=29.5ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run0: first_draw=141.0ms full_load=141.5ms esc->exit=27.2ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run0: first_draw=965.0ms full_load=966.9ms esc->exit=106.6ms rc=130 peak_rss(VmHWM)=89.1MiB
+  old run1: first_draw=3.0ms full_load=29.9ms esc->exit=30.5ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run1: first_draw=3.7ms full_load=30.7ms esc->exit=26.8ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run1: first_draw=72.9ms full_load=193.6ms esc->exit=106.5ms rc=130 peak_rss(VmHWM)=89.3MiB
+  old run2: first_draw=3.5ms full_load=31.5ms esc->exit=29.9ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run2: first_draw=3.6ms full_load=30.8ms esc->exit=26.7ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run2: first_draw=67.2ms full_load=111.5ms esc->exit=110.3ms rc=130 peak_rss(VmHWM)=89.1MiB
+  old run3: first_draw=3.7ms full_load=40.4ms esc->exit=26.0ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run3: first_draw=7.4ms full_load=35.6ms esc->exit=29.6ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run3: first_draw=81.7ms full_load=137.3ms esc->exit=105.1ms rc=130 peak_rss(VmHWM)=89.1MiB
+  old run4: first_draw=3.5ms full_load=31.1ms esc->exit=28.3ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run4: first_draw=3.5ms full_load=31.5ms esc->exit=29.9ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run4: first_draw=92.9ms full_load=171.9ms esc->exit=110.9ms rc=130 peak_rss(VmHWM)=89.2MiB
+  old run5: first_draw=6.6ms full_load=37.5ms esc->exit=27.4ms rc=130 peak_rss(VmHWM)=31.6MiB
+  new run5: first_draw=3.4ms full_load=31.7ms esc->exit=25.9ms rc=130 peak_rss(VmHWM)=31.6MiB
+  fzf run5: first_draw=80.8ms full_load=178.1ms esc->exit=110.2ms rc=130 peak_rss(VmHWM)=89.1MiB
+
+=== summary (ms) ===
+tool first draw                       full load                        ESC -> exit (idle)               peak RSS (MiB)
+old  median=    3.5 min=    3.0 max=    6.6 n=5 median=   31.5 min=   29.9 max=   40.4 n=5 median=   28.3 min=   26.0 max=   30.5 n=5 median=   31.6 min=   31.6 max=   31.6 n=5
+new  median=    3.6 min=    3.4 max=    7.4 n=5 median=   31.5 min=   30.7 max=   35.6 n=5 median=   26.8 min=   25.9 max=   29.9 n=5 median=   31.6 min=   31.6 max=   31.6 n=5
+fzf  median=   80.8 min=   67.2 max=   92.9 n=5 median=  171.9 min=  111.5 max=  193.6 n=5 median=  110.2 min=  105.1 max=  110.9 n=5 median=   89.1 min=   89.1 max=   89.3 n=5
+
+raw JSON: /tmp/res/m-words.json

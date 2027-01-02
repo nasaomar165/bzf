@@ -1,0 +1,56 @@
+# keystroke -> results on screen (count + top-10 rows as --filter prints them), typed into one session
+# corpus: /tmp/bench-words-1m.txt (1000000 lines); script 'lima echo !z'; 5 measured runs per tool, tools interleaved
+#  key   query            count      changes results (per tool)
+   +l    'l'                675406   yes
+   +i    'li'               392144   yes
+   +m    'lim'              141561   yes
+   +a    'lima'              98851   yes
+   +     'lima '             98851   NO (not measurable) old=False new=False fzf=False
+   +e    'lima e'            75341   yes
+   +c    'lima ec'           18614   yes
+   +h    'lima ech'           9073   yes
+   +o    'lima echo'          5731   yes
+   +     'lima echo '         5731   NO (not measurable) old=False new=False fzf=False
+   +!    'lima echo !'        5731   NO (not measurable) old=False new=False fzf=False
+   +z    'lima echo !z'       5568   yes
+  old run0: +l=33.4ms  +i=33.1ms  +m=26.8ms  +a=25.6ms  + =n/m  +e=33.2ms  +c=31.3ms  +h=34.8ms  +o=35.5ms  + =n/m  +!=n/m  +z=34.9ms
+  new run0: +l=34.2ms  +i=33.5ms  +m=27.5ms  +a=25.7ms  + =n/m  +e=33.5ms  +c=32.2ms  +h=35.6ms  +o=36.0ms  + =n/m  +!=n/m  +z=35.7ms
+  fzf run0: +l=167.5ms  +i=87.2ms  +m=51.9ms  +a=69.8ms  + =n/m  +e=45.4ms  +c=36.4ms  +h=19.3ms  +o=13.6ms  + =n/m  +!=n/m  +z=14.1ms
+  old run1: +l=32.7ms  +i=33.0ms  +m=27.2ms  +a=26.1ms  + =n/m  +e=32.5ms  +c=31.2ms  +h=34.3ms  +o=34.5ms  + =n/m  +!=n/m  +z=35.0ms
+  new run1: +l=33.1ms  +i=33.2ms  +m=27.3ms  +a=25.7ms  + =n/m  +e=34.1ms  +c=33.2ms  +h=35.4ms  +o=35.4ms  + =n/m  +!=n/m  +z=46.8ms
+  fzf run1: +l=171.9ms  +i=83.0ms  +m=50.9ms  +a=42.6ms  + =n/m  +e=75.0ms  +c=36.6ms  +h=18.3ms  +o=13.6ms  + =n/m  +!=n/m  +z=32.4ms
+  old run2: +l=33.4ms  +i=33.4ms  +m=27.0ms  +a=25.8ms  + =n/m  +e=32.5ms  +c=31.8ms  +h=34.3ms  +o=34.9ms  + =n/m  +!=n/m  +z=34.6ms
+  new run2: +l=33.4ms  +i=33.7ms  +m=27.2ms  +a=26.0ms  + =n/m  +e=33.6ms  +c=32.7ms  +h=35.3ms  +o=36.0ms  + =n/m  +!=n/m  +z=35.6ms
+  fzf run2: +l=177.2ms  +i=83.6ms  +m=51.2ms  +a=55.3ms  + =n/m  +e=78.6ms  +c=36.3ms  +h=19.0ms  +o=13.9ms  + =n/m  +!=n/m  +z=27.0ms
+  old run3: +l=33.9ms  +i=33.2ms  +m=27.7ms  +a=26.1ms  + =n/m  +e=33.2ms  +c=32.1ms  +h=34.8ms  +o=34.9ms  + =n/m  +!=n/m  +z=35.1ms
+  new run3: +l=33.8ms  +i=34.5ms  +m=28.4ms  +a=26.8ms  + =n/m  +e=34.1ms  +c=33.2ms  +h=35.8ms  +o=35.7ms  + =n/m  +!=n/m  +z=36.6ms
+  fzf run3: +l=155.8ms  +i=103.9ms  +m=100.2ms  +a=42.4ms  + =n/m  +e=46.7ms  +c=36.7ms  +h=19.7ms  +o=14.4ms  + =n/m  +!=n/m  +z=20.5ms
+  old run4: +l=34.9ms  +i=34.8ms  +m=27.5ms  +a=25.9ms  + =n/m  +e=33.2ms  +c=32.7ms  +h=34.8ms  +o=34.8ms  + =n/m  +!=n/m  +z=35.3ms
+  new run4: +l=35.1ms  +i=34.2ms  +m=29.3ms  +a=26.7ms  + =n/m  +e=36.2ms  +c=32.8ms  +h=35.2ms  +o=35.5ms  + =n/m  +!=n/m  +z=36.9ms
+  fzf run4: +l=153.0ms  +i=86.1ms  +m=52.0ms  +a=87.7ms  + =n/m  +e=73.6ms  +c=37.6ms  +h=19.4ms  +o=15.3ms  + =n/m  +!=n/m  +z=14.5ms
+  old run5: +l=34.8ms  +i=34.0ms  +m=27.6ms  +a=25.9ms  + =n/m  +e=34.5ms  +c=31.8ms  +h=34.4ms  +o=34.8ms  + =n/m  +!=n/m  +z=35.3ms
+  new run5: +l=35.4ms  +i=34.0ms  +m=27.6ms  +a=26.2ms  + =n/m  +e=36.8ms  +c=32.8ms  +h=36.3ms  +o=36.3ms  + =n/m  +!=n/m  +z=36.3ms
+  fzf run5: +l=164.3ms  +i=90.9ms  +m=88.4ms  +a=62.0ms  + =n/m  +e=47.4ms  +c=48.2ms  +h=20.8ms  +o=14.5ms  + =n/m  +!=n/m  +z=19.3ms
+
+=== keystroke -> results on screen (ms) ===
+key   query               count old                                     new                                     fzf                                     
++l    'l'                675406 median=   33.9 min=   32.7 max=   34.9 n=5median=   33.8 min=   33.1 max=   35.4 n=5median=  164.3 min=  153.0 max=  177.2 n=5
++i    'li'               392144 median=   33.4 min=   33.0 max=   34.8 n=5median=   34.0 min=   33.2 max=   34.5 n=5median=   86.1 min=   83.0 max=  103.9 n=5
++m    'lim'              141561 median=   27.5 min=   27.0 max=   27.7 n=5median=   27.6 min=   27.2 max=   29.3 n=5median=   52.0 min=   50.9 max=  100.2 n=5
++a    'lima'              98851 median=   25.9 min=   25.8 max=   26.1 n=5median=   26.2 min=   25.7 max=   26.8 n=5median=   55.3 min=   42.4 max=   87.7 n=5
++     'lima '             98851 n/m                                     n/m                                     n/m                                     
++e    'lima e'            75341 median=   33.2 min=   32.5 max=   34.5 n=5median=   34.1 min=   33.6 max=   36.8 n=5median=   73.6 min=   46.7 max=   78.6 n=5
++c    'lima ec'           18614 median=   31.8 min=   31.2 max=   32.7 n=5median=   32.8 min=   32.7 max=   33.2 n=5median=   36.7 min=   36.3 max=   48.2 n=5
++h    'lima ech'           9073 median=   34.4 min=   34.3 max=   34.8 n=5median=   35.4 min=   35.2 max=   36.3 n=5median=   19.4 min=   18.3 max=   20.8 n=5
++o    'lima echo'          5731 median=   34.8 min=   34.5 max=   34.9 n=5median=   35.7 min=   35.4 max=   36.3 n=5median=   14.4 min=   13.6 max=   15.3 n=5
++     'lima echo '         5731 n/m                                     n/m                                     n/m                                     
++!    'lima echo !'        5731 n/m                                     n/m                                     n/m                                     
++z    'lima echo !z'       5568 median=   35.1 min=   34.6 max=   35.3 n=5median=   36.6 min=   35.6 max=   46.8 n=5median=   20.5 min=   14.5 max=   32.4 n=5
+
+=== peak RSS (VmHWM, MiB) and full load (ms), same sessions ===
+tool  peak RSS after load                      peak RSS after typing                    full load                               
+old   median=   31.6 min=   31.6 max=   31.6 n=5 median=   61.1 min=   61.1 max=   61.2 n=5 median=   32.2 min=   30.6 max=   32.6 n=5
+new   median=   31.6 min=   31.6 max=   31.6 n=5 median=   61.2 min=   61.1 max=   61.2 n=5 median=   31.3 min=   30.4 max=   33.0 n=5
+fzf   median=   89.1 min=   89.1 max=   89.2 n=5 median=  225.7 min=  212.6 max=  238.0 n=5 median=  153.9 min=  132.2 max=  167.6 n=5
+
+raw JSON: /tmp/res/k.json
